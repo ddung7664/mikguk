@@ -1,0 +1,33 @@
+policy:
+  description: "단일 믹국 온디맨드 에이전트 2단계 화이트리스트 정책"
+  default_mode: "companion"
+
+auto_execute:
+  web_search:
+    description: "인터넷 검색을 통해 최신 정보나 궁금한 내용, 모델이 확실히 모르는 사실을 즉각 조회합니다."
+    enabled: true
+    proactive_on_unknown: true
+  weather_news:
+    description: "날씨 및 뉴스 브리핑을 조회합니다."
+    enabled: true
+  music_playback:
+    description: "Spotify 또는 YouTube Music에서 음악을 검색·재생합니다."
+    enabled: true
+  timer_memo:
+    description: "간단한 타이머 설정 및 메모 기록을 처리합니다."
+    enabled: true
+  whitelisted_app_launch:
+    description: "사전에 허용된 안전한 로컬 애플리케이션만 실행합니다."
+    enabled: true
+    allowed_apps: []
+
+require_approval:
+  file_modify_delete:
+    description: "로컬 파일 수정, 이동, 삭제 등 파일 시스템 변경 작업"
+    approval_required: true
+  system_settings:
+    description: "OS 설정 변경, 프로세스 종료, 네트워크/권한 변경"
+    approval_required: true
+  external_send:
+    description: "이메일, 메시지, SNS 등 외부로 데이터나 메시지를 전송하는 작업"
+    approval_required: true

@@ -1,0 +1,29 @@
+current_release:
+  version: "v2"
+  codename: "Nyanza"
+  slug: "v2-nyanza"
+  model_name: "Mikguk 12B Nyanza"
+  gguf_filename: "mikguk-12b-v2-nyanza-Q4_K_M.gguf"
+
+# 20단계 한 단어 실존 색상명 로드맵 (연한 청록/하늘 -> 공식 미쿠 근접 녹청 -> 깊은 청록/남청)
+roadmap:
+  - { version: "v1",  codename: "Azure",      hex: "#F0FFFF", standard: "CSS/X11" }
+  - { version: "v2",  codename: "Nyanza",     hex: "#E9FFDB", standard: "표준 색상" }
+  - { version: "v3",  codename: "Celeste",    hex: "#B2FFFF", standard: "표준/이탈리아" }
+  - { version: "v4",  codename: "Celadon",    hex: "#ACE1AF", standard: "전통 청자색" }
+  - { version: "v5",  codename: "Aquamarine", hex: "#7FFFD4", standard: "CSS/X11" }
+  - { version: "v6",  codename: "Opal",       hex: "#A8C3BC", standard: "보석/표준" }
+  - { version: "v7",  codename: "Aero",       hex: "#7CB9E8", standard: "표준 색상" }
+  - { version: "v8",  codename: "Turquoise",  hex: "#40E0D0", standard: "CSS/X11" }
+  - { version: "v9",  codename: "Emerald",    hex: "#50C878", standard: "보석/표준" }
+  - { version: "v10", codename: "Verdigris",  hex: "#43B3AE", standard: "전통 안료 (미쿠 #39C5BB 최근접)" }
+  - { version: "v11", codename: "Mint",       hex: "#3EB489", standard: "표준 민트" }
+  - { version: "v12", codename: "Keppel",     hex: "#3AB09E", standard: "ISCC-NBS" }
+  - { version: "v13", codename: "Viridian",   hex: "#40826D", standard: "미술 안료" }
+  - { version: "v14", codename: "Jade",       hex: "#00A86B", standard: "보석/표준" }
+  - { version: "v15", codename: "Cerulean",   hex: "#007BA7", standard: "미술 안료" }
+  - { version: "v16", codename: "Cobalt",     hex: "#0047AB", standard: "미술 안료" }
+  - { version: "v17", codename: "Teal",       hex: "#008080", standard: "CSS/X11" }
+  - { version: "v18", codename: "Skobeloff",  hex: "#007474", standard: "ISCC-NBS" }
+  - { version: "v19", codename: "Myrtle",     hex: "#21421E", standard: "전통 색상" }
+  - { version: "v20", codename: "Phthalo",    hex: "#123524", standard: "미술 안료" }

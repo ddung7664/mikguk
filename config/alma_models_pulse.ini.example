@@ -1,0 +1,18 @@
+# llama-server models.ini 예시 (섹션명 = 봇의 DISCORD_LLM_MODEL과 동일)
+# RAM이 제한된 환경에서는 채팅 모델 1개 + 임베딩 모델 1개만 동시 적재하는 구성을 권장합니다.
+
+[your-chat-model]
+model = /opt/models/your-chat-model/model-Q4_K_M.gguf
+# mmproj = /opt/models/your-chat-model/mmproj-BF16.gguf
+threads = 6
+ctx-size = 4096
+parallel = 1
+
+# 한국어 특화 임베딩 모델 (KURE-v1, 1024차원). 봇 .env의 EMBEDDING_MODEL=kure-v1 과 일치.
+# 모델 파일: mykor/KURE-v1-gguf 등에서 받은 Q8_0 (약 0.6GB) 또는 Q4_K_M 배치.
+[kure-v1]
+model = /opt/models/kure-v1/KURE-v1-Q8_0.gguf
+embedding = true
+threads = 2
+ctx-size = 2048
+parallel = 1

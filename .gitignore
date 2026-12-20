@@ -1,0 +1,24 @@
+# Build & IDE
+**/bin/
+**/obj/
+publish/
+.vs/
+.vscode/
+.idea/
+
+# Secrets & local runtime data
+.env
+**/.env
+*.env.bak
+/memory/
+/logs/
+*.db
+*.db-shm
+*.db-wal
+*.jsonl
+!data/seeds/*.jsonl
+active_model.json
+ignored_users.json
+scope_registry.json
+*.gguf
+*.7z

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ArenStudio
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Mikguk.Core.Inference;

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ArenStudio
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;

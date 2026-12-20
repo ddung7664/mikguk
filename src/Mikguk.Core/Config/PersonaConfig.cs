@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ArenStudio
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using YamlDotNet.RepresentationModel;
 
 namespace Mikguk.Core.Config;

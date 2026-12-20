@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ArenStudio
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using Microsoft.Extensions.Logging;
 using Mikguk.Discord.Engine;
 using Mikguk.Discord.Memory;

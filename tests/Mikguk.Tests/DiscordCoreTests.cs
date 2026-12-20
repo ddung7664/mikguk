@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ArenStudio
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using Mikguk.Core.Config;
 using Mikguk.Core.Inference;
 using Mikguk.Core.Knowledge;

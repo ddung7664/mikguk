@@ -685,7 +685,7 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         return results;
     }
 
-    public List<VocaloidLoreFact> FindMatchingLore(string query, int limit = 3, IReadOnlyCollection<string>? matchedCharacterNames = null)
+    public List<VocaloidLoreFact> FindMatchingLore(string query, int limit = 3, IReadOnlyCollection<string>? matchedCharacterNames = null, bool strictTopicOnly = false)
     {
         var results = new List<VocaloidLoreFact>();
         using var cmd = _conn.CreateCommand();
@@ -698,7 +698,10 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
                 string.Equals(n, "하츠네 미쿠", StringComparison.Ordinal)
                     ? string.Equals(l.Topic, "하츠네 미쿠 공식 프로필", StringComparison.Ordinal)
                     : l.Topic.Contains(n, StringComparison.OrdinalIgnoreCase));
-            if (charTopicMatch || MatchesAnyToken(query, l.Topic, l.FactText))
+            var textMatch = strictTopicOnly
+                ? MatchesAnyToken(query, l.Topic, string.Empty)
+                : MatchesAnyToken(query, l.Topic, l.FactText);
+            if (charTopicMatch || textMatch)
             {
                 results.Add(l);
                 if (results.Count >= limit) break;
@@ -715,7 +718,8 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         IReadOnlyCollection<string>? excludeSongTitles = null,
         string? moodHint = null,
         string? seasonHint = null,
-        Random? rng = null)
+        Random? rng = null,
+        bool strictMatchOnly = false)
     {
         if (string.IsNullOrWhiteSpace(userText))
             return (string.Empty, []);
@@ -755,9 +759,18 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
             : SearchSongs(userText, 4);
 
         var hasMatchedAlias = false;
+        var compactUser = userText.Replace(" ", string.Empty).ToLowerInvariant();
         foreach (var s in selectedSongs)
         {
             var matchedAlias = !isRecommendQuery ? s.FindMatchedAlias(userText) : null;
+            if (strictMatchOnly && !isRecommendQuery && string.IsNullOrWhiteSpace(matchedAlias))
+            {
+                var exactTitle = HasExplicitTitleMatch(compactUser, s.TitleKo) ||
+                                 HasExplicitTitleMatch(compactUser, s.TitleEn) ||
+                                 HasExplicitTitleMatch(compactUser, s.TitleJa);
+                if (!exactTitle)
+                    continue;
+            }
             if (!string.IsNullOrWhiteSpace(matchedAlias))
                 hasMatchedAlias = true;
             lines.Add($"- {s.ToFactLine(matchedAlias)}");
@@ -783,7 +796,7 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
             lines.Add($"- 이벤트/미디어 {e.Name} ({e.Category}): {e.Description}");
 
         var matchedCharNames = matchedChars.Select(c => c.Name).ToList();
-        foreach (var l in FindMatchingLore(userText, 3, matchedCharNames))
+        foreach (var l in FindMatchingLore(userText, 3, matchedCharNames, strictTopicOnly: strictMatchOnly))
         {
             var kind = l.IsOfficial ? "공식 설정" : "2차 창작";
             var mistake = string.IsNullOrWhiteSpace(l.CommonMistake) ? string.Empty : $" (주의: {l.CommonMistake})";
@@ -819,13 +832,21 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         "나이", "몇살", "몇 살", "생일", "신장", "몸무게", "성우", "공식 설정", "공식설정", "프로필"
     ];
 
+    private static bool HasExplicitTitleMatch(string compactQueryLower, string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return false;
+        var compactTitle = title.Replace(" ", string.Empty).ToLowerInvariant();
+        return compactTitle.Length >= 2 && compactQueryLower.Contains(compactTitle, StringComparison.Ordinal);
+    }
+
     private static bool MatchesCharacterQuery(string query, string charName)
     {
         if (MatchesAnyToken(query, charName, string.Empty))
             return true;
 
         var q = query.ToLowerInvariant();
-        var body = Regex.Replace(q, @"(?:^|(?<=\s))(?:하츠네\s*미쿠|미쿠|믹국|밐빵)(?:야|아|님)(?=\s|,|$)", " ").Trim();
+        var body = Regex.Replace(q, @"(?:^|(?<=\s))(?:하츠네\s*미쿠|미쿠|믹국|밐빵)(?:야|아|님)(?=[~!?.\s,]|$)", " ").Trim();
         return charName switch
         {
             "카사네 테토" => q.Contains("테토", StringComparison.Ordinal),

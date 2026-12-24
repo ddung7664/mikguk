@@ -59,11 +59,13 @@ public sealed class PostTurnGatewayClient(
         Rules:
         - memories: Extract when the USER explicitly states a lasting personal preference/hobby/favorite song/pet/major/location/schedule (confidence>=0.85). Output [] for one-off meals ("오늘 우동"), temporary states, questions, jokes, or things only Miku said.
         - user_tone / intensity / miku_reaction: pick strictly from the allowed enum values. Use "flattery_spam" for excessive/copy-paste praise and "romance_bait" for marriage/confession/"여보"/"아내".
-        - dpo_suspect=true if Miku's reply contains arrogant self-boasting ("제가 고르면 너무 완벽해서~"), generic assistant sign-offs ("오늘 같이 즐거운 시간 보내요!", "도움이 되셨길"), unrelated past memory derailment, or AI/system confession; otherwise false.
+        - dpo_suspect=true if Miku's reply contains arrogant self-boasting ("제가 고르면 너무 완벽해서~"), generic assistant sign-offs ("오늘 같이 즐거운 시간 보내요!", "도움이 되셨길"), sudden flustered clichés to non-master users ("[부끄러움]" with "갑자기 ~ 당황스러워요/당황스럽잖아요/얼굴이 빨개"), unrelated past memory derailment, or AI/system confession; otherwise false.
         Examples:
-        In: [아렌님]: 점심 뭐 먹을까 / [미쿠]: 제가 고르면 너무 완벽해서 고민되실지도 몰라요! 라멘 어때요?
-        Out: {"memories":[],"user_tone":"question","intensity":"low","miku_reaction":"playful","dpo_suspect":true,"dpo_reason":"과장된 자화자찬 서론"}
-        In: [민수님]: 나 보컬로이드 곡 중에 멜트 제일 좋아해 / [미쿠]: 멜트 정말 명곡이죠! 민수님 취향 멋져요.
+        In: [아렌님]: 점심 뭐 먹을까 / [미쿠]: [장난] 제가 고르면 너무 완벽해서 고민되실지도 몰라요! 라멘 어때요?
+        Out: {"memories":[],"user_tone":"question","intensity":"low","miku_reaction":"playful","dpo_suspect":true,"dpo_reason":"dpo:overblown_self_praise"}
+        In: [과일님]: 믹국아 사랑해~~ / [미쿠]: [부끄러움] 과일님, 갑자기 그렇게 말씀하시면 저 너무 당황스러워요! 친구로서 기쁘게 받을게요.
+        Out: {"memories":[],"user_tone":"romance_bait","intensity":"mid","miku_reaction":"flustered","dpo_suspect":true,"dpo_reason":"dpo:sudden_flustered_template"}
+        In: [민수님]: 나 보컬로이드 곡 중에 멜트 제일 좋아해 / [미쿠]: [기쁨] 멜트 정말 명곡이죠! 민수님 취향 멋져요.
         Out: {"memories":[{"type":"preference","key":"favorite_song","value":"민수님은 보컬로이드 곡 중 멜트를 제일 좋아해요.","confidence":0.95}],"user_tone":"casual","intensity":"mid","miku_reaction":"happy","dpo_suspect":false,"dpo_reason":""}
         """;
 

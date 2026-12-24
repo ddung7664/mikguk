@@ -413,5 +413,16 @@ public sealed class CoreTests : IDisposable
         var afterCompliment = repo.ApplyPostTurnEnumAppraisal("compliment", "mid", "warm", suppressTrustGain: false);
         Assert.True(afterCompliment.TrustScore > before.TrustScore);
         Assert.True(afterCompliment.Warmth > afterRomance.Warmth);
+
+        // use_memory=false(includeEpisodes=false) 시 무관한 영구 사실은 숨기고, 질문 관련 사실만 유지
+        repo.UpsertFact("master_preference:food", "master_preference", "엔슬님은 짬뽕을 좋아해요.");
+        repo.UpsertFact("profile:pet", "profile", "엔슬님은 고양이 나비를 키워요.");
+        var casualCtx = repo.BuildMemoryContext("밐소리가 뭐야", new ConversationContext("s1", CallerLabel: "엔슬님"), includeEpisodes: false);
+        Assert.DoesNotContain("짬뽕", casualCtx);
+        Assert.DoesNotContain("나비", casualCtx);
+
+        var petQueryCtx = repo.BuildMemoryContext("우리 반려동물 이름 기억나?", new ConversationContext("s1", CallerLabel: "엔슬님"), includeEpisodes: false);
+        Assert.Contains("나비", petQueryCtx);
+        Assert.DoesNotContain("짬뽕", petQueryCtx);
     }
 }

@@ -73,6 +73,9 @@ public sealed partial class DiscordMikgukEngine
     [GeneratedRegex(@"(?:잖아|잖아요|거든|거든요|라니까|틀렸|안\s*맞|안\s*부합|아니잖아|아니거든|의심)", RegexOptions.CultureInvariant)]
     private static partial Regex KwComplaintClauseRegex();
 
+    [GeneratedRegex(@"^(?:이제|그럼|그래서|진짜|정말|근데|아|음)?\s*(?:되려나|되나|될까|맞나|맞을까|인가|일까|있나|있을까|같아|같네|모르겠|잘\s*되려나|좋겠네|아닐까|아닌가)$", RegexOptions.CultureInvariant)]
+    private static partial Regex KwCasualChatterRegex();
+
     [GeneratedRegex(@"(?:다시|아니|공식|설정|나이|몇살|몇\s*살|찾아|검색|생각)", RegexOptions.CultureInvariant)]
     private static partial Regex KbFollowupHintRegex();
 
@@ -407,10 +410,14 @@ public sealed partial class DiscordMikgukEngine
         if (string.IsNullOrEmpty(s))
             return null;
 
+        var sTrim = s.Trim(' ', '?', '!', '.', ',', '~', '…', '"', '\'');
+        if (KwCasualChatterRegex().IsMatch(sTrim))
+            return null;
+
         var q = StripSearchBoilerplate(s);
         q = KwTrailingQuestionRegex().Replace(q, string.Empty).Trim(' ', '?', '!', '.', ',', '~', '…', '"', '\'');
         q = KwTrailParticleRegex().Replace(q, string.Empty).Trim(' ', '?', '!', '.', ',', '~', '…', '"', '\'');
-        if (q.Length < 2 || IsComplaintOrPronounFollowup(q))
+        if (q.Length < 2 || IsComplaintOrPronounFollowup(q) || KwCasualChatterRegex().IsMatch(q))
             return null;
 
         return q[..Math.Min(q.Length, 80)];
@@ -688,10 +695,12 @@ public sealed partial class DiscordMikgukEngine
                         {
                             var excludeTitles = GetRecentSongTitles(sessionId);
                             var pState = profileDb.GetSessionState();
+                            var strictKb = gw is not null && !string.Equals(gw.Tool, "vocaloid", StringComparison.OrdinalIgnoreCase);
                             var (vCtx, usedTitles) = _vocaloidKb.BuildKnowledgeContextWithTitles(
                                 cleanInput,
                                 excludeSongTitles: excludeTitles,
-                                moodHint: pState.EmotionLabel);
+                                moodHint: pState.EmotionLabel,
+                                strictMatchOnly: strictKb);
                             if (KbFollowupHintRegex().IsMatch(cleanInput))
                             {
                                 foreach (var prevRaw in ExtractPriorUserTexts(priorChannelMessages))
@@ -1105,7 +1114,7 @@ public sealed partial class DiscordMikgukEngine
                 SuppressTrustGain = suppressTrustGain,
                 InjectionDetected = injection.Flagged,
                 UserText = cleanInput,
-                AssistantText = cleanReply,
+                AssistantText = finalRaw,
                 CreatedAt = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
             });
         }

@@ -1867,7 +1867,10 @@ public sealed partial class MemoryRepository : IDisposable
 
         foreach (var item in scheduleHits.Take(3))
             lines.Add($"- {item}");
-        foreach (var item in generalScored.OrderByDescending(x => x.Rel).ThenByDescending(x => x.CatPrio).ThenByDescending(x => x.NegIdx).Take(16))
+        var candidateFacts = includeEpisodes
+            ? generalScored
+            : generalScored.Where(x => x.Rel > 0);
+        foreach (var item in candidateFacts.OrderByDescending(x => x.Rel).ThenByDescending(x => x.CatPrio).ThenByDescending(x => x.NegIdx).Take(16))
             lines.Add($"- {item.Val}");
 
         if (context.IncludeMoodAndNicknames)

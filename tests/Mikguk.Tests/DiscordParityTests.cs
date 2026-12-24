@@ -264,6 +264,8 @@ public sealed class DiscordParityTests : IDisposable
         Assert.True(DiscordMikgukEngine.IsBareSearchFollowup("믹국아 너 나이조차 공식 설정에도 안 부합하잖아 다시 찾아봐"));
         Assert.Null(DiscordMikgukEngine.ExtractKeywordSearchQuery("믹국아 너 나이조차 공식 설정에도 안 부합하잖아 다시 찾아봐"));
         Assert.Equal("테토 나이랑 미쿠 나이", DiscordMikgukEngine.NormalizeFallbackSearchQuery("믹국아 테토 나이랑 미쿠 나이를 다시 곰곰히 생각해서 답해"));
+        Assert.Null(DiscordMikgukEngine.NormalizeFallbackSearchQuery("이제 되려나"));
+        Assert.Null(DiscordMikgukEngine.NormalizeFallbackSearchQuery("진짜인가?"));
 
         // 시점성 질문 감지
         Assert.True(DiscordMikgukEngine.IsTimeSensitiveQuery("유희왕 카드게임 ocg 27년 1월 적용 금제에 대한 총평을해줘"));

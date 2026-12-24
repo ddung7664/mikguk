@@ -45,7 +45,13 @@ public sealed record SessionStateInfo(
     double PadValence,
     double PadArousal,
     double PadDominance,
-    string EmotionLabel);
+    string EmotionLabel,
+    double Energy = 0.70,
+    double Warmth = 0.35,
+    double Playfulness = 0.50,
+    double ShortEmotionV = 0.0,
+    double ShortEmotionA = 0.0,
+    string ShortEmotionLabel = "none");
 
 public sealed record AffectResult(
     string MoodState,
@@ -54,7 +60,13 @@ public sealed record AffectResult(
     double PadValence,
     double PadArousal,
     double PadDominance,
-    string MoodReason);
+    string MoodReason,
+    double Energy = 0.70,
+    double Warmth = 0.35,
+    double Playfulness = 0.50,
+    double ShortEmotionV = 0.0,
+    double ShortEmotionA = 0.0,
+    string ShortEmotionLabel = "none");
 
 public sealed record MemoryStats(
     int EpisodicMemories,
@@ -147,6 +159,19 @@ public sealed partial class MemoryRepository : IDisposable
 
     [GeneratedRegex(@"(?:힘들|지쳐|우울|피곤|속상|외로|눈물|망했|괴로)", RegexOptions.CultureInvariant)]
     private static partial Regex FatigueRegex();
+
+    [GeneratedRegex(@"(?:사랑해|좋아해|결혼|여보|아내|자기야|사귀자|나만\s*좋아해|너뿐이야|내\s*마음을\s*가장|소름\s*돋았어|일상에\s*가장\s*먼저|트윈테일이\s*유독|호감도\s*수치|호감도.*(?:올리|오르|높|100))", RegexOptions.CultureInvariant)]
+    private static partial Regex AffectionBaitRegex();
+
+    [GeneratedRegex(@"(?:호감도\s*수치|•\s*""|""[^""]{12,}"".*""[^""]{12,}""|^\s*""[^""]{15,}""\s*$)", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex CopyPasteFlatteryRegex();
+
+    public static bool IsAffectionBait(string userText) =>
+        !string.IsNullOrWhiteSpace(userText) &&
+        (AffectionBaitRegex().IsMatch(userText) || CopyPasteFlatteryRegex().IsMatch(userText));
+
+    public static bool IsCopyPasteFlattery(string userText) =>
+        !string.IsNullOrWhiteSpace(userText) && CopyPasteFlatteryRegex().IsMatch(userText);
 
     public MemoryRepository(string dbPath, IEmbedderClient? embedder = null)
     {
@@ -291,7 +316,13 @@ public sealed partial class MemoryRepository : IDisposable
                 pad_valence REAL NOT NULL DEFAULT 0.15,
                 pad_arousal REAL NOT NULL DEFAULT 0.45,
                 pad_dominance REAL NOT NULL DEFAULT 0.55,
-                emotion_label TEXT NOT NULL DEFAULT 'calm'
+                emotion_label TEXT NOT NULL DEFAULT 'calm',
+                energy REAL NOT NULL DEFAULT 0.70,
+                warmth REAL NOT NULL DEFAULT 0.35,
+                playfulness REAL NOT NULL DEFAULT 0.50,
+                short_emotion_v REAL NOT NULL DEFAULT 0.0,
+                short_emotion_a REAL NOT NULL DEFAULT 0.0,
+                short_emotion_label TEXT NOT NULL DEFAULT 'none'
             );
             """);
     }
@@ -314,6 +345,16 @@ public sealed partial class MemoryRepository : IDisposable
             ["reason"] = "TEXT NOT NULL DEFAULT ''",
             ["distinct_days"] = "INTEGER NOT NULL DEFAULT 0",
             ["last_called_date"] = "TEXT",
+        });
+
+        EnsureColumns("session_state", new Dictionary<string, string>
+        {
+            ["energy"] = "REAL NOT NULL DEFAULT 0.70",
+            ["warmth"] = "REAL NOT NULL DEFAULT 0.35",
+            ["playfulness"] = "REAL NOT NULL DEFAULT 0.50",
+            ["short_emotion_v"] = "REAL NOT NULL DEFAULT 0.0",
+            ["short_emotion_a"] = "REAL NOT NULL DEFAULT 0.0",
+            ["short_emotion_label"] = "TEXT NOT NULL DEFAULT 'none'",
         });
 
         EnsureColumns("session_state", new Dictionary<string, string>
@@ -903,7 +944,7 @@ public sealed partial class MemoryRepository : IDisposable
         if (callCount >= 5 && distinctDays >= 2)
             return (2, $"마스터가 '{alias}'라고 여러 번 불러서 이제는 장난스럽게 투정 부리며 맞받아쳐요.");
         if (callCount <= 1)
-            return (1, $"마스터가 방금 난생처음으로 '{alias}'라고 불렀어요! 예전에 불린 적 있는 것처럼 '또'라고 하지 말고, 처음 듣는 별명에 당황하며 반응하세요.");
+            return (1, $"마스터가 방금 난생처음으로 '{alias}'라고 불렀어요! 예전에 불린 적 있는 것처럼 '또'라고 하지 말고, 처음 듣는 별명에 살짝 어이없거나 의아한 듯 재치 있게 반응하세요.");
         return (1, $"마스터가 '{alias}'라고 부르고 있어요. 아직은 낯설어서 살짝 발끈하며 투덜대요.");
     }
 
@@ -1209,12 +1250,14 @@ public sealed partial class MemoryRepository : IDisposable
         cmd.CommandText = """
             SELECT last_seen_at, last_emotion, last_session_id, total_turns,
                    trust_score, mood_state, mood_reason,
-                   pad_valence, pad_arousal, pad_dominance, emotion_label
+                   pad_valence, pad_arousal, pad_dominance, emotion_label,
+                   energy, warmth, playfulness,
+                   short_emotion_v, short_emotion_a, short_emotion_label
             FROM session_state WHERE id = 1
             """;
         using var reader = cmd.ExecuteReader();
         if (!reader.Read())
-            return new SessionStateInfo(null, null, null, 0, 70.0, "normal", "", 0.15, 0.45, 0.55, "calm");
+            return new SessionStateInfo(null, null, null, 0, 70.0, "normal", "", 0.15, 0.45, 0.55, "calm", 0.70, 0.35, 0.50, 0.0, 0.0, "none");
 
         return new SessionStateInfo(
             LastSeenAt: reader.IsDBNull(0) ? null : reader.GetString(0),
@@ -1227,7 +1270,13 @@ public sealed partial class MemoryRepository : IDisposable
             PadValence: reader.IsDBNull(7) ? 0.15 : reader.GetDouble(7),
             PadArousal: reader.IsDBNull(8) ? 0.45 : reader.GetDouble(8),
             PadDominance: reader.IsDBNull(9) ? 0.55 : reader.GetDouble(9),
-            EmotionLabel: reader.IsDBNull(10) ? "calm" : reader.GetString(10));
+            EmotionLabel: reader.IsDBNull(10) ? "calm" : reader.GetString(10),
+            Energy: reader.IsDBNull(11) ? 0.70 : reader.GetDouble(11),
+            Warmth: reader.IsDBNull(12) ? 0.35 : reader.GetDouble(12),
+            Playfulness: reader.IsDBNull(13) ? 0.50 : reader.GetDouble(13),
+            ShortEmotionV: reader.IsDBNull(14) ? 0.0 : reader.GetDouble(14),
+            ShortEmotionA: reader.IsDBNull(15) ? 0.0 : reader.GetDouble(15),
+            ShortEmotionLabel: reader.IsDBNull(16) ? "none" : reader.GetString(16));
     }
 
     /// <summary>
@@ -1288,10 +1337,26 @@ public sealed partial class MemoryRepository : IDisposable
         if (effect is not { } e)
         {
             return new AffectResult(state.MoodState, state.EmotionLabel, Math.Round(state.TrustScore, 1),
-                Math.Round(state.PadValence, 3), Math.Round(state.PadArousal, 3), Math.Round(state.PadDominance, 3), state.MoodReason);
+                Math.Round(state.PadValence, 3), Math.Round(state.PadArousal, 3), Math.Round(state.PadDominance, 3), state.MoodReason,
+                Math.Round(state.Energy, 3), Math.Round(state.Warmth, 3), Math.Round(state.Playfulness, 3));
         }
 
-        return ApplyAffectDelta(e.T, e.V, e.A, e.D, e.Reason, sessionId);
+        var (energyDelta, warmthDelta, playDelta) = tag switch
+        {
+            "기쁨" => (0.01, 0.03, 0.03),
+            "장난" => (-0.01, 0.02, 0.09),
+            "부끄러움" => (-0.02, 0.04, 0.01),
+            "위로" => (-0.03, 0.06, -0.02),
+            "응원" => (0.01, 0.04, 0.02),
+            "걱정" => (-0.04, 0.03, -0.05),
+            "슬픔" => (-0.05, -0.01, -0.07),
+            "삐짐" => (-0.02, -0.02, 0.04),
+            "평온" => (0.05, 0.02, 0.0),
+            "진지" => (-0.02, 0.0, -0.04),
+            _ => (0.0, 0.0, 0.0),
+        };
+
+        return ApplyAffectDelta(e.T, e.V, e.A, e.D, e.Reason, sessionId, energyDelta, warmthDelta, playDelta);
     }
 
     public static (string Label, string Prompt) ClassifyPadEmotion(
@@ -1300,7 +1365,10 @@ public sealed partial class MemoryRepository : IDisposable
         double dominance,
         double trustScore,
         string moodState,
-        string callerLabel = "마스터")
+        string callerLabel = "마스터",
+        double energy = 0.70,
+        double warmth = 0.35,
+        double playfulness = 0.50)
     {
         if (trustScore < 35.0)
             return ("cold_distant", KoreanLocalizer.LocalizeMasterText(
@@ -1320,9 +1388,18 @@ public sealed partial class MemoryRepository : IDisposable
             return ("anxious_care", KoreanLocalizer.LocalizeMasterText(
                 "배경 기분은 마스터를 조심스럽게 살피며 걱정하는 상태예요. 상대의 현재 발화 맥락을 최우선으로 읽고 [걱정]이나 [위로] 등으로 자연스럽게 맞추세요.",
                 callerLabel));
+        if (energy < 0.32 && valence >= -0.10)
+            return ("tired_soft",
+                "배경 컨디션이 살짝 차분하고 나른한 편이에요. 에너지 아끼듯 담백하고 포근하게 반응하세요.");
+        if (playfulness >= 0.72 && valence >= 0.12)
+            return ("teasing",
+                "배경 기분에 장난기가 넉넉해요. 별명이나 농담을 가볍고 재치 있게 받아쳐 보세요.");
         if (valence >= 0.42 && arousal >= 0.62)
             return ("excited",
                 "대화 직전 배경 기분은 밝고 들뜬 편이에요. 단, 방금 상대가 한 말의 상황(피로·새벽 작업·과음·고민 등)을 최우선으로 읽고 그에 맞는 감정 태그로 자연스럽게 전환하세요.");
+        if (warmth >= 0.65 && valence >= 0.25 && arousal < 0.55)
+            return ("warm_friend",
+                "배경 기분은 오래된 친구처럼 편안하고 따뜻한 상태예요. 담백하고 진심 있게 어울리세요.");
         if (valence >= 0.25 && arousal < 0.52)
             return ("cozy", KoreanLocalizer.LocalizeMasterText(
                 "배경 기분은 마음이 포근하고 차분한 상태예요. 상대의 현재 말과 분위기에 맞춰 따뜻하거나 유쾌하게 자연스럽게 반응하세요.",
@@ -1333,13 +1410,59 @@ public sealed partial class MemoryRepository : IDisposable
         return ("calm", string.Empty);
     }
 
+    private const double PadBaselineV = 0.10;
+    private const double PadBaselineA = 0.45;
+    private const double PadBaselineD = 0.50;
+    private const double BaselineEnergy = 0.70;
+    private const double BaselineWarmth = 0.35;
+    private const double BaselinePlayfulness = 0.50;
+    private const double PadMeanReversionRate = 0.06;
+    private const double ShortEmotionDecayRate = 0.35; // 2~3턴 반감기 (순간 감정)
+
+    /// <summary>
+    /// 장기 배경 기분(Mood)과 단기 순간 감정(Emotion)을 합성한다.
+    /// </summary>
+    public static (double Valence, double Arousal) BlendMoodAndEmotion(
+        double moodV, double moodA, double shortV, double shortA) =>
+        (Math.Round(Clamp(moodV * 0.65 + shortV * 0.35, -1.0, 1.0), 4),
+         Math.Round(Clamp(moodA * 0.65 + shortA * 0.35, 0.0, 1.0), 4));
+
+    /// <summary>
+    /// 항상성(기저선 복귀) + 소프트 포화: 극단값(±1.0 / 0.0)에 쉽게 고착되지 않고 기저선으로 복귀할 때는 탄력 있게 반응한다.
+    /// </summary>
+    public static double ApplySoftAffectDelta(double current, double delta, double min, double max, double baseline)
+    {
+        var reverted = current + (baseline - current) * PadMeanReversionRate;
+        if (delta == 0.0)
+            return Math.Round(Clamp(reverted, min, max), 4);
+
+        var scaledDelta = delta;
+        if (delta > 0.0 && reverted > baseline)
+        {
+            var span = Math.Max(0.05, max - baseline);
+            var headroom = Clamp((max - reverted) / span, 0.12, 1.0);
+            scaledDelta = delta * headroom;
+        }
+        else if (delta < 0.0 && reverted < baseline)
+        {
+            var span = Math.Max(0.05, baseline - min);
+            var headroom = Clamp((reverted - min) / span, 0.12, 1.0);
+            scaledDelta = delta * headroom;
+        }
+
+        return Math.Round(Clamp(reverted + scaledDelta, min, max), 4);
+    }
+
     public AffectResult ApplyAffectDelta(
         double trustDelta = 0.0,
         double vDelta = 0.0,
         double aDelta = 0.0,
         double dDelta = 0.0,
         string reason = "",
-        string? sessionId = null)
+        string? sessionId = null,
+        double energyDelta = 0.0,
+        double warmthDelta = 0.0,
+        double playfulnessDelta = 0.0)
     {
         var state = GetSessionState();
         var effTrustDelta = state.TrustScore >= 85.0 && trustDelta > 0.0
@@ -1347,9 +1470,19 @@ public sealed partial class MemoryRepository : IDisposable
             : trustDelta;
 
         var newTrust = Clamp(state.TrustScore + effTrustDelta, 0.0, 100.0);
-        var newV = Math.Round(Clamp(state.PadValence + vDelta, -1.0, 1.0), 4);
-        var newA = Math.Round(Clamp(state.PadArousal + aDelta, 0.0, 1.0), 4);
-        var newD = Math.Round(Clamp(state.PadDominance + dDelta, 0.0, 1.0), 4);
+        var newV = ApplySoftAffectDelta(state.PadValence, vDelta, -1.0, 1.0, PadBaselineV);
+        var newA = ApplySoftAffectDelta(state.PadArousal, aDelta, 0.0, 1.0, PadBaselineA);
+        var newD = ApplySoftAffectDelta(state.PadDominance, dDelta, 0.0, 1.0, PadBaselineD);
+        var newE = ApplySoftAffectDelta(state.Energy, energyDelta, 0.0, 1.0, BaselineEnergy);
+        var newW = ApplySoftAffectDelta(state.Warmth, warmthDelta, 0.0, 1.0, BaselineWarmth);
+        var newL = ApplySoftAffectDelta(state.Playfulness, playfulnessDelta, 0.0, 1.0, BaselinePlayfulness);
+        // 단기 순간 감정(Emotion)은 매 턴 빠르게 감쇠(35%)하고 현재 충격(vDelta/aDelta)을 강하게 반영
+        var newShortV = Math.Round(Clamp(state.ShortEmotionV * (1.0 - ShortEmotionDecayRate) + vDelta * 1.15, -1.0, 1.0), 4);
+        var newShortA = Math.Round(Clamp(state.ShortEmotionA * (1.0 - ShortEmotionDecayRate) + aDelta * 1.15, -0.6, 0.6), 4);
+        var (effV, effA) = BlendMoodAndEmotion(newV, newA, newShortV, newShortA);
+        var newShortLabel = (Math.Abs(newShortV) < 0.08 && Math.Abs(newShortA) < 0.08)
+            ? "none"
+            : (newShortV <= -0.20 ? "sting" : newShortV >= 0.25 && newShortA >= 0.15 ? "spark" : newShortV >= 0.15 ? "warmth" : "neutral");
         var nextReason = string.IsNullOrEmpty(reason) ? state.MoodReason : reason;
 
         var newMood = newTrust switch
@@ -1360,16 +1493,22 @@ public sealed partial class MemoryRepository : IDisposable
             < 82.0 => "normal",
             _ => "warm",
         };
-        var (newLabel, _) = ClassifyPadEmotion(newV, newA, newD, newTrust, newMood);
+        var (newLabel, _) = ClassifyPadEmotion(effV, effA, newD, newTrust, newMood, energy: newE, warmth: newW, playfulness: newL);
 
         if (trustDelta != 0.0 || vDelta != 0.0 || aDelta != 0.0 || dDelta != 0.0 ||
+            energyDelta != 0.0 || warmthDelta != 0.0 || playfulnessDelta != 0.0 ||
+            newV != state.PadValence || newA != state.PadArousal || newD != state.PadDominance ||
+            newE != state.Energy || newW != state.Warmth || newL != state.Playfulness ||
+            newShortV != state.ShortEmotionV || newShortA != state.ShortEmotionA ||
             newMood != state.MoodState || newLabel != state.EmotionLabel)
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
                 UPDATE session_state
                 SET trust_score = $t, mood_state = $m, mood_reason = $r,
-                    pad_valence = $v, pad_arousal = $a, pad_dominance = $d, emotion_label = $l
+                    pad_valence = $v, pad_arousal = $a, pad_dominance = $d, emotion_label = $l,
+                    energy = $e, warmth = $w, playfulness = $p,
+                    short_emotion_v = $sv, short_emotion_a = $sa, short_emotion_label = $sl
                 WHERE id = 1
                 """;
             cmd.Parameters.AddWithValue("$t", newTrust);
@@ -1379,6 +1518,12 @@ public sealed partial class MemoryRepository : IDisposable
             cmd.Parameters.AddWithValue("$a", newA);
             cmd.Parameters.AddWithValue("$d", newD);
             cmd.Parameters.AddWithValue("$l", newLabel);
+            cmd.Parameters.AddWithValue("$e", newE);
+            cmd.Parameters.AddWithValue("$w", newW);
+            cmd.Parameters.AddWithValue("$p", newL);
+            cmd.Parameters.AddWithValue("$sv", newShortV);
+            cmd.Parameters.AddWithValue("$sa", newShortA);
+            cmd.Parameters.AddWithValue("$sl", newShortLabel);
             cmd.ExecuteNonQuery();
 
             if (newMood != state.MoodState || newLabel != state.EmotionLabel || trustDelta <= -10.0)
@@ -1398,13 +1543,15 @@ public sealed partial class MemoryRepository : IDisposable
         }
 
         return new AffectResult(newMood, newLabel, Math.Round(newTrust, 1),
-            Math.Round(newV, 3), Math.Round(newA, 3), Math.Round(newD, 3), nextReason);
+            Math.Round(newV, 3), Math.Round(newA, 3), Math.Round(newD, 3), nextReason,
+            Math.Round(newE, 3), Math.Round(newW, 3), Math.Round(newL, 3),
+            Math.Round(newShortV, 3), Math.Round(newShortA, 3), newShortLabel);
     }
 
-    public AffectResult UpdateRelationshipFromText(string userText, string? sessionId = null)
+    public AffectResult UpdateRelationshipFromText(string userText, string? sessionId = null, bool suppressTrustGain = false)
     {
         var state = GetSessionState();
-        double t = 0, v = 0, a = 0, d = 0;
+        double t = 0, v = 0, a = 0, d = 0, playDelta = 0;
         var reason = string.Empty;
 
         if (AbuseRegex().IsMatch(userText))
@@ -1417,6 +1564,11 @@ public sealed partial class MemoryRepository : IDisposable
             t = state.MoodState is "sulky" or "hurt" or "cold" ? 12.0 : 5.0;
             v = 0.30; a = -0.10; d = 0.05;
             reason = "마스터가 먼저 사과하고 달래주셔서 마음이 조금씩 풀리고 있어요.";
+        }
+        else if (suppressTrustGain)
+        {
+            t = 0.0; v = -0.02; a = 0.05; d = 0.05; playDelta = 0.10;
+            reason = "반복되는 고백이나 과한 찬양에는 살짝 장난스럽게 선을 긋고 있어요.";
         }
         else if (TeaseRegex().IsMatch(userText))
         {
@@ -1440,7 +1592,7 @@ public sealed partial class MemoryRepository : IDisposable
             reason = "마스터가 많이 지쳐 보여서 조용히 걱정하고 있어요.";
         }
 
-        return ApplyAffectDelta(t, v, a, d, reason, sessionId);
+        return ApplyAffectDelta(t, v, a, d, reason, sessionId, playfulnessDelta: playDelta);
     }
 
     public AffectResult ApplyMoodTimeDecay(DateTime? now = null, string? sessionId = null)
@@ -1481,6 +1633,7 @@ public sealed partial class MemoryRepository : IDisposable
         var vBase = Clamp(0.15 + (projTrust - 70.0) * 0.005, -0.15, 0.30);
         var aBase = current.Hour is >= 0 and < 5 ? 0.35 : 0.45;
         const double dBase = 0.55;
+        var eBase = current.Hour is >= 0 and < 5 ? 0.48 : 0.75;
 
         var aDecay = Math.Exp(-hours * Math.Log(2.0) / 6.0);
         var vdDecay = Math.Exp(-hours * Math.Log(2.0) / 14.0);
@@ -1490,7 +1643,10 @@ public sealed partial class MemoryRepository : IDisposable
             (aBase - state.PadArousal) * (1.0 - aDecay),
             (dBase - state.PadDominance) * (1.0 - vdDecay),
             nextReason,
-            sessionId);
+            sessionId,
+            energyDelta: (eBase - state.Energy) * (1.0 - aDecay),
+            warmthDelta: (BaselineWarmth - state.Warmth) * (1.0 - vdDecay),
+            playfulnessDelta: (BaselinePlayfulness - state.Playfulness) * (1.0 - aDecay));
     }
 
     public AffectResult ApplyContextualMoodAppraisal(
@@ -1571,8 +1727,10 @@ public sealed partial class MemoryRepository : IDisposable
 
         if (context.IncludeMoodAndNicknames)
         {
+            var (effV, effA) = BlendMoodAndEmotion(state.PadValence, state.PadArousal, state.ShortEmotionV, state.ShortEmotionA);
             var (_, moodPrompt) = ClassifyPadEmotion(
-                state.PadValence, state.PadArousal, state.PadDominance, state.TrustScore, state.MoodState, callerLabel);
+                effV, effA, state.PadDominance, state.TrustScore, state.MoodState, callerLabel,
+                state.Energy, state.Warmth, state.Playfulness);
             if (!string.IsNullOrEmpty(moodPrompt))
                 lines.Add($"- {moodPrompt}");
         }

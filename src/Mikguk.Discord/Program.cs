@@ -33,13 +33,9 @@ var embedBaseUrl = EnvLoader.Get(env, "EMBEDDING_BASE_URL", baseUrl);
 var embedApiKey = EnvLoader.Get(env, "EMBEDDING_API_KEY", apiKey);
 var llmTimeoutSec = ParseDouble(EnvLoader.Get(env, "DISCORD_LLM_TIMEOUT_SEC", "180"), 180.0);
 var persistModel = ParseBool(EnvLoader.Get(env, "DISCORD_MODEL_PERSIST", "true"));
-var mainModelId = EnvLoader.Get(env, "DISCORD_MODEL_MAIN_ID",
-    EnvLoader.Get(env, "DISCORD_MODEL_PULSE_ID", "your-chat-model"));
-var lightModelId = EnvLoader.Get(env, "DISCORD_MODEL_LIGHT_ID",
-    EnvLoader.Get(env, "DISCORD_MODEL_E4B_ID", "your-light-model"));
 var modelId = EnvLoader.Get(env, "DISCORD_LLM_MODEL",
     EnvLoader.Get(env, "DISCORD_MODEL",
-        EnvLoader.Get(env, "STUDENT_REF_MODEL", mainModelId)));
+        EnvLoader.Get(env, "STUDENT_REF_MODEL", "mikguk-pulse-v3-cream")));
 var embedModel = EnvLoader.Get(env, "EMBEDDING_MODEL", "");
 
 var strictCallOnly = ParseBool(EnvLoader.Get(env, "DISCORD_STRICT_CALL_ONLY", EnvLoader.Get(env, "STRICT_CALL_ONLY", "true")));
@@ -90,7 +86,7 @@ builder.Services.AddSingleton(_ => new ChannelSessionManager(
 builder.Services.AddSingleton(_ => new UserRateLimiter(rateLimitPerMin, channelCooldownSec));
 builder.Services.AddSingleton(_ => new ChannelContextBuffer(maxLen: 16));
 builder.Services.AddSingleton(_ => File.Exists(vocaloidDbPath) ? new VocaloidKnowledgeRepository(vocaloidDbPath, readOnly: true) : null!);
-builder.Services.AddSingleton(_ => new BotRuntimeOptions(masterId, mainModelId, lightModelId));
+builder.Services.AddSingleton(_ => new BotRuntimeOptions(masterId));
 builder.Services.AddSingleton(_ => new SemaphoreSlim(1, 1));
 builder.Services.AddSingleton(sp =>
 {

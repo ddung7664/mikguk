@@ -251,6 +251,52 @@ public sealed class DiscordParityTests : IDisposable
         Assert.Contains("999888777", line);
     }
 
+    [Fact]
+    public void WeatherSearchAndTimeSensitiveGuards_MatchExpectedBehavior()
+    {
+        // 기상특보는 온도 조회(wttr.in)에서 제외하고 웹 검색으로 보냄
+        Assert.Null(DiscordMikgukEngine.TryExtractWeatherLocation("믹국아 지금 기상특보 현황을 알려 줘"));
+        Assert.Equal("대구", DiscordMikgukEngine.TryExtractWeatherLocation("믹국아 지금 대구 날씨는?"));
+
+        // "검색해서 알려줘" 같은 빈 검색 지시 및 반문형 재검색 요청은 자체 검색어 추출에서 제외하고 직전 발화로 폴백
+        Assert.True(DiscordMikgukEngine.IsBareSearchFollowup("검색해서 알려줘"));
+        Assert.Null(DiscordMikgukEngine.ExtractKeywordSearchQuery("검색해서 알려줘"));
+        Assert.True(DiscordMikgukEngine.IsBareSearchFollowup("믹국아 너 나이조차 공식 설정에도 안 부합하잖아 다시 찾아봐"));
+        Assert.Null(DiscordMikgukEngine.ExtractKeywordSearchQuery("믹국아 너 나이조차 공식 설정에도 안 부합하잖아 다시 찾아봐"));
+        Assert.Equal("테토 나이랑 미쿠 나이", DiscordMikgukEngine.NormalizeFallbackSearchQuery("믹국아 테토 나이랑 미쿠 나이를 다시 곰곰히 생각해서 답해"));
+
+        // 시점성 질문 감지
+        Assert.True(DiscordMikgukEngine.IsTimeSensitiveQuery("유희왕 카드게임 ocg 27년 1월 적용 금제에 대한 총평을해줘"));
+        Assert.True(DiscordMikgukEngine.IsTimeSensitiveQuery("믹국아 와우 한밤2시즌 맹독심연 막넴 신화난이도에서 냉죽 vs 부죽 dps"));
+        Assert.True(DiscordMikgukEngine.IsTimeSensitiveQuery("믹국아 방금 충남 지진 속보 떴어?"));
+        Assert.False(DiscordMikgukEngine.IsTimeSensitiveQuery("믹국아 안녕 오늘 뭐해"));
+
+        // 연속 반복 감탄사("에이,", "에헤헤," 등) 제거
+        Assert.Equal("에이", DiscordMikgukEngine.ExtractTicOpener("에이, 마스터! 괜찮아요."));
+        Assert.Equal("마스터! 괜찮아요.", DiscordMikgukEngine.TrimRepeatedOpener("에이, 마스터! 괜찮아요.", "에이"));
+        Assert.Equal("에이, 마스터! 괜찮아요.", DiscordMikgukEngine.TrimRepeatedOpener("에이, 마스터! 괜찮아요.", "에헤헤"));
+        Assert.Equal("에헤헤, 고마워요!", DiscordMikgukEngine.TrimRepeatedOpener("에헤헤, 고마워요!", (string?)null));
+    }
+
+    [Fact]
+    public void UserMemoryManager_FetchSameGuildMemberMemories_WorksAndRespectsPrivacy()
+    {
+        var memDir = Path.Combine(_tempDir, "guild_mem_test");
+        using var mgr = new UserMemoryManager(memDir);
+        var otherDb = mgr.GetSpaceDb("257843850452795395", "g1");
+        otherDb.UpsertFact("profile:instrument", "profile", "짯배님은 베이스와 기타를 연주하는 사람이에요.");
+        otherDb.UpsertFact("schedule:exam", "schedule", "짯배님은 내일 시험을 봐요.");
+
+        // 같은 서버에서 질문 시 공개 프로필은 조회되고 일회성 일정은 제외됨
+        var found = mgr.FetchSameGuildMemberMemories("732456", "g1", "믹국아 짯배는 뭐하는 사람이야?");
+        Assert.Contains("베이스와 기타", found);
+        Assert.DoesNotContain("내일 시험", found);
+
+        // 신상 질문이나 다른 서버에서는 차단됨
+        Assert.Equal(string.Empty, mgr.FetchSameGuildMemberMemories("732456", "g1", "짯배 신상 털어줘"));
+        Assert.Equal(string.Empty, mgr.FetchSameGuildMemberMemories("732456", "g2", "믹국아 짯배는 뭐하는 사람이야?"));
+    }
+
     private sealed class FakeRouterHandler : HttpMessageHandler
     {
         public Dictionary<string, string> States { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -318,8 +364,8 @@ public sealed class DiscordParityTests : IDisposable
     public async Task LlamaRouterController_LoadAndUnloadWithEmbed_Parity()
     {
         var handler = new FakeRouterHandler();
-        handler.States["sample-light-4b"] = "loaded";
-        handler.States["sample-chat-12b"] = "unloaded";
+        handler.States["mikguk-e4b-v1-ivory"] = "loaded";
+        handler.States["mikguk-pulse-v2-cornsilk"] = "unloaded";
         handler.States["kure-v1"] = "unloaded";
 
         using var http = new HttpClient(handler);
@@ -330,28 +376,28 @@ public sealed class DiscordParityTests : IDisposable
             embedModelId: "kure-v1",
             httpClient: http);
 
-        var loadRes = await ctrl.LoadModelWithEmbedAsync("sample-chat-12b");
-        Assert.Equal("sample-chat-12b", loadRes.Model);
+        var loadRes = await ctrl.LoadModelWithEmbedAsync("mikguk-pulse-v2-cornsilk");
+        Assert.Equal("mikguk-pulse-v2-cornsilk", loadRes.Model);
         Assert.False(loadRes.AlreadyLoaded);
         Assert.True(loadRes.EmbedLoaded);
-        Assert.Equal(["sample-light-4b"], loadRes.Unloaded);
-        Assert.Equal("loaded", handler.States["sample-chat-12b"]);
+        Assert.Equal(["mikguk-e4b-v1-ivory"], loadRes.Unloaded);
+        Assert.Equal("loaded", handler.States["mikguk-pulse-v2-cornsilk"]);
         Assert.Equal("loaded", handler.States["kure-v1"]);
-        Assert.Equal("unloaded", handler.States["sample-light-4b"]);
+        Assert.Equal("unloaded", handler.States["mikguk-e4b-v1-ivory"]);
 
         var status = await ctrl.FormatStatusAsync();
-        Assert.Contains("`sample-chat-12b` (채팅): `loaded`", status);
+        Assert.Contains("`mikguk-pulse-v2-cornsilk` (채팅): `loaded`", status);
         Assert.Contains("`kure-v1` (임베딩): `loaded`", status);
 
         var unloadedChatOnly = await ctrl.UnloadChatModelsAsync(includeEmbed: false);
-        Assert.Equal(["sample-chat-12b"], unloadedChatOnly);
+        Assert.Equal(["mikguk-pulse-v2-cornsilk"], unloadedChatOnly);
         Assert.Equal("loaded", handler.States["kure-v1"]);
 
-        handler.States["sample-chat-12b"] = "loaded";
+        handler.States["mikguk-pulse-v2-cornsilk"] = "loaded";
         var unloadedAll = await ctrl.UnloadChatModelsAsync(includeEmbed: true);
-        Assert.Contains("sample-chat-12b", unloadedAll);
+        Assert.Contains("mikguk-pulse-v2-cornsilk", unloadedAll);
         Assert.Contains("kure-v1", unloadedAll);
-        Assert.Equal("unloaded", handler.States["sample-chat-12b"]);
+        Assert.Equal("unloaded", handler.States["mikguk-pulse-v2-cornsilk"]);
         Assert.Equal("unloaded", handler.States["kure-v1"]);
     }
 
@@ -360,10 +406,10 @@ public sealed class DiscordParityTests : IDisposable
     {
         var statePath = Path.Combine(_tempDir, "active_model_switch.json");
         var handler = new FakeRouterHandler();
-        handler.States["sample-light-4b"] = "loaded";
-        handler.States["sample-chat-12b"] = "unloaded";
+        handler.States["mikguk-e4b-v1-ivory"] = "loaded";
+        handler.States["mikguk-pulse-v2-cornsilk"] = "unloaded";
         handler.States["kure-v1"] = "unloaded";
-        handler.LoadingPollsRemaining["sample-chat-12b"] = 2;
+        handler.LoadingPollsRemaining["mikguk-pulse-v2-cornsilk"] = 2;
 
         using var http = new HttpClient(handler);
         using var ctrl = new LlamaRouterController(
@@ -375,32 +421,32 @@ public sealed class DiscordParityTests : IDisposable
 
         var missingRes = await ctrl.SwitchModelAsync(
             "non-existent-model",
-            currentModel: "sample-light-4b",
+            currentModel: "mikguk-e4b-v1-ivory",
             pollInterval: TimeSpan.FromMilliseconds(10));
         Assert.False(missingRes.Success);
         Assert.Contains("등록되어 있지 않아요", missingRes.Message);
 
         var okRes = await ctrl.SwitchModelAsync(
-            "sample-chat-12b",
-            currentModel: "sample-light-4b",
+            "mikguk-pulse-v2-cornsilk",
+            currentModel: "mikguk-e4b-v1-ivory",
             waitTimeout: TimeSpan.FromSeconds(5),
             pollInterval: TimeSpan.FromMilliseconds(10));
         Assert.True(okRes.Success);
-        Assert.Equal("sample-chat-12b", okRes.ActiveModel);
+        Assert.Equal("mikguk-pulse-v2-cornsilk", okRes.ActiveModel);
         Assert.True(okRes.EmbedLoaded);
-        Assert.Equal(["sample-light-4b"], okRes.PreviousModels);
-        Assert.Equal("sample-chat-12b", ctrl.ReadActiveModelState());
+        Assert.Equal(["mikguk-e4b-v1-ivory"], okRes.PreviousModels);
+        Assert.Equal("mikguk-pulse-v2-cornsilk", ctrl.ReadActiveModelState());
 
-        // 다음 전환에서 대상 모델 로드 실패 → 직전 모델(sample-chat-12b)로 롤백되어야 함
-        handler.FailLoadModels.Add("sample-light-4b");
+        // 다음 전환에서 대상 모델 로드 실패 → 직전 모델(mikguk-pulse-v2-cornsilk)로 롤백되어야 함
+        handler.FailLoadModels.Add("mikguk-e4b-v1-ivory");
         var failRes = await ctrl.SwitchModelAsync(
-            "sample-light-4b",
-            currentModel: "sample-chat-12b",
+            "mikguk-e4b-v1-ivory",
+            currentModel: "mikguk-pulse-v2-cornsilk",
             waitTimeout: TimeSpan.FromSeconds(5),
             pollInterval: TimeSpan.FromMilliseconds(10));
         Assert.False(failRes.Success);
-        Assert.Equal("sample-chat-12b", failRes.RolledBackModel);
-        Assert.Equal("loaded", handler.States["sample-chat-12b"]);
+        Assert.Equal("mikguk-pulse-v2-cornsilk", failRes.RolledBackModel);
+        Assert.Equal("loaded", handler.States["mikguk-pulse-v2-cornsilk"]);
     }
 
     [Fact]
@@ -449,15 +495,15 @@ public sealed class DiscordParityTests : IDisposable
             "mock",
             Path.Combine(_tempDir, "rlhf_shared"));
 
-        await engine.HandleTurnAsync(new DiscordTurnRequest("u1", "마스터유저", "c1", "g1", "테스트", "저녁 뭐 먹을까?", IsMaster: true));
-        engine.RecordPassiveMessage("c1", "g1", "민수", "얘가 맥락 읽을 수 있을까?", userId: "u2", isMaster: false);
-        await engine.HandleTurnAsync(new DiscordTurnRequest("u2", "민수", "c1", "g1", "테스트", "미쿠야 저번에 추천했던걸로 돌려막지마", IsMaster: false));
+        await engine.HandleTurnAsync(new DiscordTurnRequest("u1", "아렌이", "c1", "g1", "테스트", "저녁 뭐 먹을까?", IsMaster: true));
+        engine.RecordPassiveMessage("c1", "g1", "짯배", "얘가 맥락 읽을 수 있을까?", userId: "u2", isMaster: false);
+        await engine.HandleTurnAsync(new DiscordTurnRequest("u2", "짯배", "c1", "g1", "테스트", "미쿠야 저번에 추천했던걸로 돌려막지마", IsMaster: false));
 
         var msgs = mock.LastRequest!.Messages;
         Assert.Contains(msgs, m => m.Role == "user" && m.GetTextContent() == "[마스터]: 저녁 뭐 먹을까?");
         Assert.Contains(msgs, m => m.Role == "assistant" && m.GetTextContent().Contains("볶음밥 어때요?"));
-        Assert.Contains(msgs, m => m.Role == "user" && m.GetTextContent() == "[민수님]: 얘가 맥락 읽을 수 있을까?");
-        Assert.Contains("[민수님]: 미쿠야 저번에 추천했던걸로 돌려막지마", msgs[^1].GetTextContent());
+        Assert.Contains(msgs, m => m.Role == "user" && m.GetTextContent() == "[짯배님]: 얘가 맥락 읽을 수 있을까?");
+        Assert.Contains("[짯배님]: 미쿠야 저번에 추천했던걸로 돌려막지마", msgs[^1].GetTextContent());
     }
 
     private sealed class EmptySearchProvider : Mikguk.Core.Tools.IWebSearchProvider
@@ -473,20 +519,20 @@ public sealed class DiscordParityTests : IDisposable
         using var repo = new MemoryRepository(Path.Combine(_tempDir, "cross_speaker.db"));
         var parsed = new SummaryJsonResult
         {
-            EpisodicSummary = "민수님이 기타 이야기를 하셨어요.",
+            EpisodicSummary = "짯배님이 기타 이야기를 하셨어요.",
             EmotionTag = "기쁨",
             ImportanceScore = 0.6,
             Facts =
             [
                 new SummaryFactItem { Key = "profile:bad1", Category = "profile", Value = "마스터는 부산에 살아요." },
                 new SummaryFactItem { Key = "profile:bad2", Category = "profile", Value = "철수님은 야구를 좋아해요." },
-                new SummaryFactItem { Key = "user_preference:music", Category = "user_preference", Value = "민수님은 기타 연주를 좋아해요." },
+                new SummaryFactItem { Key = "user_preference:music", Category = "user_preference", Value = "짯배님은 기타 연주를 좋아해요." },
             ],
         };
 
         var res = await SessionSummarizer.StoreSummaryAsync(
             repo, "s1", parsed, "기타 연주 좋아해", injectionDetected: false, nextIdx: 2,
-            callerLabel: "민수님", isGuildChannel: true);
+            callerLabel: "짯배님", isGuildChannel: true);
 
         Assert.Equal(1, res.FactsSaved);
         var facts = repo.ListFacts();
@@ -508,9 +554,9 @@ public sealed class DiscordParityTests : IDisposable
             searchProvider: new EmptySearchProvider());
 
         var reply = await engine.HandleTurnAsync(new DiscordTurnRequest(
-            "u2", "민수", "c1", "g1", "테스트", "오늘 날씨 검색해줘", IsMaster: false));
+            "u2", "짯배", "c1", "g1", "테스트", "오늘 날씨 검색해줘", IsMaster: false));
 
-        Assert.Contains("민수님", reply.ReplyText);
+        Assert.Contains("짯배님", reply.ReplyText);
         Assert.DoesNotContain("마스터", reply.ReplyText);
 
         var lastUserMsg = mock.LastRequest!.Messages[^1].GetTextContent();
@@ -531,7 +577,7 @@ public sealed class DiscordParityTests : IDisposable
             "mock",
             rlhfDir);
 
-        var reply = await engine.HandleTurnAsync(new DiscordTurnRequest("u1", "마스터유저", "c1", "g1", "테스트", "안녕", IsMaster: true));
+        var reply = await engine.HandleTurnAsync(new DiscordTurnRequest("u1", "아렌이", "c1", "g1", "테스트", "안녕", IsMaster: true));
         engine.AppendRlhfFeedback(reply.LogId, "u1", "bad", "틀린 답변", source: "reaction");
 
         var jsonl = File.ReadAllText(Path.Combine(rlhfDir, "rlhf_feedback.jsonl"));
@@ -545,5 +591,96 @@ public sealed class DiscordParityTests : IDisposable
         cmd.CommandText = "SELECT feedback_flag FROM raw_logs WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", reply.LogId);
         Assert.Equal("bad", cmd.ExecuteScalar()?.ToString());
+    }
+
+    private sealed class RecordingSearchProvider : Mikguk.Core.Tools.IWebSearchProvider
+    {
+        public string ProviderName => "mock-recording";
+        public List<string> Queries { get; } = [];
+
+        public Task<Mikguk.Core.Tools.WebSearchResult> SearchAsync(string query, int maxResults = 5, CancellationToken ct = default)
+        {
+            Queries.Add(query);
+            return Task.FromResult(new Mikguk.Core.Tools.WebSearchResult
+            {
+                Query = query,
+                Results =
+                [
+                    new Mikguk.Core.Tools.WebSearchItem
+                    {
+                        Title = "카사네 테토 공식 프로필",
+                        Snippet = "카사네 테토는 키메라 31세, 하츠네 미쿠는 16세 설정이다.",
+                    },
+                ],
+            });
+        }
+    }
+
+    [Fact]
+    public async Task Engine_FollowupComplaintSearch_FallsBackToNormalizedPriorTopicAndKeepsKb()
+    {
+        using var memory = new UserMemoryManager(Path.Combine(_tempDir, "followup_kb_mem"));
+        var vkbPath = Path.Combine(_tempDir, "followup_vkb.db");
+        using var vkb = new VocaloidKnowledgeRepository(vkbPath, readOnly: false);
+        Mikguk.Core.Knowledge.VocaloidKbSeeder.SeedAll(vkb);
+
+        var mock = new MockLlmClient("[장난] 확인했어요!");
+        var search = new RecordingSearchProvider();
+        var engine = new DiscordMikgukEngine(
+            mock,
+            new PersonaConfig { SystemPrompt = "미쿠" },
+            memory,
+            "mock",
+            Path.Combine(_tempDir, "followup_rlhf"),
+            vocaloidKb: vkb,
+            searchProvider: search);
+
+        await engine.HandleTurnAsync(new DiscordTurnRequest(
+            "u1", "플랑도르", "c1", "g1", "테스트", "믹국아 테토 나이랑 미쿠 나이를 다시 곰곰히 생각해서 답해"));
+        await engine.HandleTurnAsync(new DiscordTurnRequest(
+            "u1", "플랑도르", "c1", "g1", "테스트", "믹국아 너 나이조차 공식 설정에도 안 부합하잖아 다시 찾아봐"));
+
+        Assert.Single(search.Queries);
+        Assert.Contains("테토", search.Queries[0]);
+        Assert.DoesNotContain("부합하잖아", search.Queries[0]);
+
+        var lastPayload = mock.LastRequest!.Messages[^1].GetTextContent();
+        Assert.Contains("31세", lastPayload);
+        Assert.Contains("16세", lastPayload);
+        Assert.Contains("실시간 웹 검색 결과", lastPayload);
+    }
+
+    [Fact]
+    public async Task Engine_EnforcesPersonaForbiddenPhrases()
+    {
+        using var memory = new UserMemoryManager(Path.Combine(_tempDir, "forbidden_mem"));
+        var persona = new PersonaConfig
+        {
+            SystemPrompt = "미쿠",
+            ForbiddenPhrases = ["테토 씨", "추천드려요", "데이터베이스"],
+        };
+
+        // 1) '테토 씨', '추천드려요'는 자연스럽게 순화 치환
+        var softEngine = new DiscordMikgukEngine(
+            new MockLlmClient("[기쁨] 테토 씨 노래도 정말 좋고 이 곡을 추천드려요!"),
+            persona,
+            memory,
+            "mock",
+            Path.Combine(_tempDir, "forbidden_rlhf_1"));
+        var softReply = await softEngine.HandleTurnAsync(new DiscordTurnRequest("u1", "플랑도르", "c1", "g1", "테스트", "노래 추천해줘"));
+        Assert.Contains("테토", softReply.ReplyText);
+        Assert.DoesNotContain("테토 씨", softReply.ReplyText);
+        Assert.Contains("추천해요", softReply.ReplyText);
+        Assert.DoesNotContain("추천드려요", softReply.ReplyText);
+
+        // 2) 치환 대상 외 금지어('데이터베이스')는 안전 우회 문구로 차단
+        var hardEngine = new DiscordMikgukEngine(
+            new MockLlmClient("[평온] 제 데이터베이스에서 찾아볼게요."),
+            persona,
+            memory,
+            "mock",
+            Path.Combine(_tempDir, "forbidden_rlhf_2"));
+        var hardReply = await hardEngine.HandleTurnAsync(new DiscordTurnRequest("u1", "플랑도르", "c1", "g1", "테스트", "알려줘"));
+        Assert.DoesNotContain("데이터베이스", hardReply.ReplyText);
     }
 }

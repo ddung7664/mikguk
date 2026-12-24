@@ -38,11 +38,14 @@ public sealed class CoreTests : IDisposable
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            if (Directory.Exists(Path.Combine(dir.FullName, "config")))
+            if (Directory.Exists(Path.Combine(dir.FullName, "config")) &&
+                File.Exists(Path.Combine(dir.FullName, "memory", "mikguk.db")))
+            {
                 return dir.FullName;
+            }
             dir = dir.Parent;
         }
-        throw new DirectoryNotFoundException("Repository root with config/ not found.");
+        throw new DirectoryNotFoundException("Repository root with memory/mikguk.db not found.");
     }
 
     [Fact]
@@ -143,14 +146,10 @@ public sealed class CoreTests : IDisposable
     [Fact]
     public void MemoryRepository_CompatibleWithRealMikgukDbCopy()
     {
+        var root = FindRepoRoot();
+        var sourceDb = Path.Combine(root, "memory", "mikguk.db");
         var copyDb = Path.Combine(_tempDir, "mikguk_copy.db");
-        using (var seed = new MemoryRepository(copyDb))
-        {
-            seed.AddEpisodicMemory("마스터와 첫 인사를 나눴어요.", "기쁨", 0.5, "seed-session");
-            seed.UpsertFact("profile:seed", "profile", "마스터는 음악을 좋아해요.");
-            seed.LogTurn("seed-session", 1, "user", "안녕 미쿠!");
-            seed.RecordNicknamesFromText("믹국아 안녕!", sessionId: "seed-session");
-        }
+        File.Copy(sourceDb, copyDb, overwrite: true);
 
         using var repo = new MemoryRepository(copyDb);
         var statsBefore = repo.GetStats();
@@ -191,14 +190,14 @@ public sealed class CoreTests : IDisposable
 
         // 과거 에피소드 상대 날짜 표기 검증 ("5일 전 기억 — 당시의 '오늘/내일'은 이미 지난 일")
         repo.AddEpisodicMemory(
-            summary: "민수님이 내일 있을 시험 때문에 긴장하셨어요.",
+            summary: "쨘배님이 내일 있을 시험 때문에 긴장하셨어요.",
             emotionTag: "응원",
             importanceScore: 0.7,
             sessionId: "past-session",
             createdAt: "2026-12-15T18:55:00");
         var pastCtx = repo.BuildMemoryContext(
             "시험 어땠어",
-            new ConversationContext("past-session", CallerLabel: "민수님"),
+            new ConversationContext("past-session", CallerLabel: "쨘배님"),
             now: new DateTime(2026, 12, 20, 17, 30, 0));
         Assert.Contains("5일 전 기억", pastCtx);
         Assert.Contains("이미 지난 일", pastCtx);
@@ -272,5 +271,44 @@ public sealed class CoreTests : IDisposable
         Assert.Equal("searxng->google", fallback.ProviderName);
         Assert.Single(res.Results);
         Assert.Equal("OK", res.Results[0].Title);
+    }
+
+    [Fact]
+    public void MemoryRepository_SoftAffectDynamics_PreventsCeilingLockAndReverts()
+    {
+        // 고득점(0.85) 구간에서 추가 +0.20 해도 선형처럼 1.00 벽에 즉시 박히지 않음
+        var saturated = MemoryRepository.ApplySoftAffectDelta(current: 0.85, delta: 0.20, min: -1.0, max: 1.0, baseline: 0.10);
+        Assert.True(saturated > 0.80 && saturated < 0.90, $"Expected soft-saturated value in (0.80, 0.90), got {saturated}");
+
+        // 중립(delta=0) 턴에서 1.00 상태가 기저선(0.10) 방향으로 서서히 복귀함
+        var reverted = MemoryRepository.ApplySoftAffectDelta(current: 1.00, delta: 0.0, min: -1.0, max: 1.0, baseline: 0.10);
+        Assert.True(reverted < 0.96, $"Expected reversion below 0.96, got {reverted}");
+
+        // 기저선으로 되돌아오는 방향(delta < 0)은 감쇠 없이 탄력적으로 반영됨
+        var calmed = MemoryRepository.ApplySoftAffectDelta(current: 0.85, delta: -0.25, min: -1.0, max: 1.0, baseline: 0.10);
+        Assert.True(calmed < 0.57, $"Expected full downward response below 0.57, got {calmed}");
+
+        // 6축(PAD + EWL) 신규 라벨 분류 검증
+        Assert.Equal("tired_soft", MemoryRepository.ClassifyPadEmotion(0.10, 0.40, 0.50, 75.0, "normal", energy: 0.25).Label);
+        Assert.Equal("teasing", MemoryRepository.ClassifyPadEmotion(0.25, 0.55, 0.55, 75.0, "normal", playfulness: 0.80).Label);
+        Assert.Equal("warm_friend", MemoryRepository.ClassifyPadEmotion(0.30, 0.45, 0.50, 80.0, "normal", warmth: 0.72).Label);
+
+        // 6축 SQLite 컬럼 자동 마이그레이션 및 영속화 검증
+        var dbPath = Path.Combine(_tempDir, "six_axis.db");
+        using var repo = new MemoryRepository(dbPath);
+        var updated = repo.ApplyAffectDelta(vDelta: 0.15, energyDelta: -0.20, warmthDelta: 0.15, playfulnessDelta: 0.25);
+        var reloaded = repo.GetSessionState();
+        Assert.Equal(updated.Energy, Math.Round(reloaded.Energy, 3));
+        Assert.Equal(updated.Warmth, Math.Round(reloaded.Warmth, 3));
+        Assert.Equal(updated.Playfulness, Math.Round(reloaded.Playfulness, 3));
+        Assert.True(reloaded.Energy < 0.65 && reloaded.Warmth > 0.40 && reloaded.Playfulness > 0.65);
+
+        // 2계층(Mood vs Emotion) 합성 및 단기 감정 빠른 감쇠 검증
+        var spike = repo.ApplyAffectDelta(vDelta: -0.40, aDelta: 0.20);
+        Assert.Equal("sting", spike.ShortEmotionLabel);
+        var (effV, _) = MemoryRepository.BlendMoodAndEmotion(spike.PadValence, spike.PadArousal, spike.ShortEmotionV, spike.ShortEmotionA);
+        Assert.True(effV < spike.PadValence, "Short negative emotion should pull blended valence below baseline mood.");
+        var afterCool = repo.ApplyAffectDelta(); // 중립 턴 1회
+        Assert.True(Math.Abs(afterCool.ShortEmotionV) < Math.Abs(spike.ShortEmotionV));
     }
 }

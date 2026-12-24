@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ArenStudio
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Mikguk.Core.Localization;
 
@@ -53,7 +54,7 @@ public sealed record VocaloidSongFact(
         ("米津玄師", "요네즈 켄시"),
         ("八王子P", "하치오지P"),
         ("sasakure.UK", "사사쿠레 UK"),
-        ("wowaka", "와와카"),
+        ("wowaka", "오와카"),
     ];
 
     private static readonly (string From, string To)[] VocalistReadingMap =
@@ -88,10 +89,30 @@ public sealed record VocaloidSongFact(
         return result;
     }
 
+    public string? FindMatchedAlias(string userText)
+    {
+        if (string.IsNullOrWhiteSpace(userText) || string.IsNullOrWhiteSpace(Aliases))
+            return null;
+
+        var compactQuery = userText.Replace(" ", string.Empty).ToLowerInvariant();
+        foreach (var raw in Aliases.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var alias = raw.Trim();
+            if (alias.Length < 2 || string.Equals(alias, TitleKo, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (userText.Contains(alias, StringComparison.OrdinalIgnoreCase) ||
+                compactQuery.Contains(alias.Replace(" ", string.Empty).ToLowerInvariant(), StringComparison.Ordinal))
+            {
+                return alias;
+            }
+        }
+        return null;
+    }
+
     /// <summary>
     /// 곡↔작곡가 환각 차단을 위한 1:1 고정 쌍 포맷.
     /// </summary>
-    public string ToFactLine()
+    public string ToFactLine(string? matchedAlias = null)
     {
         var title = !string.IsNullOrWhiteSpace(TitleKo) ? TitleKo
             : !string.IsNullOrWhiteSpace(TitleEn) ? TitleEn
@@ -100,8 +121,9 @@ public sealed record VocaloidSongFact(
         var producer = NormalizeProducerDisplay(Producer);
         var vocalists = NormalizeVocalistDisplay(Vocalists);
         var moodPart = string.IsNullOrWhiteSpace(MoodTags) ? string.Empty : $" [분위기: {MoodTags}]";
+        var aliasPart = string.IsNullOrWhiteSpace(matchedAlias) ? string.Empty : $" [연관 가사/별칭: {matchedAlias}]";
         var notePart = string.IsNullOrWhiteSpace(Notes) ? string.Empty : $" — {Notes}";
-        return $"{title} — 작곡: {producer} ({vocalists}{year}){moodPart}{notePart}";
+        return $"{title} — 작곡: {producer} ({vocalists}{year}){moodPart}{aliasPart}{notePart}";
     }
 }
 
@@ -329,6 +351,68 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         cmd.Parameters.AddWithValue("$st", seasonTags ?? string.Empty);
         cmd.Parameters.AddWithValue("$nt", notes ?? string.Empty);
         cmd.ExecuteNonQuery();
+    }
+
+    public int MergeSongAliases(string titleJa, string extraAliases, string? titleKoIfEmpty = null, string? noteIfEmpty = null)
+    {
+        if (string.IsNullOrWhiteSpace(titleJa) || string.IsNullOrWhiteSpace(extraAliases))
+            return 0;
+
+        var targetJa = titleJa.Normalize(System.Text.NormalizationForm.FormC);
+        var matches = new List<(long Id, string TitleKo, string Aliases, string Notes)>();
+        using (var selectCmd = _conn.CreateCommand())
+        {
+            selectCmd.CommandText = "SELECT id, title_ko, title_ja, aliases, notes FROM songs";
+            using var reader = selectCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(2).Normalize(System.Text.NormalizationForm.FormC), targetJa, StringComparison.Ordinal))
+                    matches.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(3), reader.GetString(4)));
+            }
+        }
+
+        var updated = 0;
+        foreach (var item in matches)
+        {
+            var merged = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in item.Aliases.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var a = raw.Trim();
+                if (a.Length > 0 && seen.Add(a))
+                    merged.Add(a);
+            }
+            foreach (var raw in extraAliases.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var a = raw.Trim();
+                if (a.Length > 0 && seen.Add(a))
+                    merged.Add(a);
+            }
+
+            var newAliases = string.Join(", ", merged);
+            var newTitleKo = string.IsNullOrWhiteSpace(item.TitleKo) && !string.IsNullOrWhiteSpace(titleKoIfEmpty)
+                ? titleKoIfEmpty.Trim()
+                : item.TitleKo;
+            var newNotes = string.IsNullOrWhiteSpace(item.Notes) && !string.IsNullOrWhiteSpace(noteIfEmpty)
+                ? noteIfEmpty.Trim()
+                : item.Notes;
+
+            if (newAliases == item.Aliases && newTitleKo == item.TitleKo && newNotes == item.Notes)
+                continue;
+
+            using var updateCmd = _conn.CreateCommand();
+            updateCmd.CommandText = """
+                UPDATE songs
+                SET title_ko = $ko, aliases = $al, notes = $nt
+                WHERE id = $id
+                """;
+            updateCmd.Parameters.AddWithValue("$ko", newTitleKo);
+            updateCmd.Parameters.AddWithValue("$al", newAliases);
+            updateCmd.Parameters.AddWithValue("$nt", newNotes);
+            updateCmd.Parameters.AddWithValue("$id", item.Id);
+            updated += updateCmd.ExecuteNonQuery();
+        }
+        return updated;
     }
 
     public int UpsertSongsBatch(IEnumerable<VocaloidSongFact> songs)
@@ -574,7 +658,7 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         while (reader.Read())
         {
             var c = new VocaloidCharacterFact(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4) != 0, reader.GetString(5));
-            if (MatchesAnyToken(query, c.Name, string.Empty))
+            if (MatchesCharacterQuery(query, c.Name))
             {
                 results.Add(c);
                 if (results.Count >= limit) break;
@@ -601,7 +685,7 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         return results;
     }
 
-    public List<VocaloidLoreFact> FindMatchingLore(string query, int limit = 3)
+    public List<VocaloidLoreFact> FindMatchingLore(string query, int limit = 3, IReadOnlyCollection<string>? matchedCharacterNames = null)
     {
         var results = new List<VocaloidLoreFact>();
         using var cmd = _conn.CreateCommand();
@@ -610,7 +694,11 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         while (reader.Read())
         {
             var l = new VocaloidLoreFact(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2) != 0, reader.GetString(3), reader.GetString(4));
-            if (MatchesAnyToken(query, l.Topic, l.FactText))
+            var charTopicMatch = matchedCharacterNames is not null && matchedCharacterNames.Any(n =>
+                string.Equals(n, "하츠네 미쿠", StringComparison.Ordinal)
+                    ? string.Equals(l.Topic, "하츠네 미쿠 공식 프로필", StringComparison.Ordinal)
+                    : l.Topic.Contains(n, StringComparison.OrdinalIgnoreCase));
+            if (charTopicMatch || MatchesAnyToken(query, l.Topic, l.FactText))
             {
                 results.Add(l);
                 if (results.Count >= limit) break;
@@ -635,20 +723,44 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         var lines = new List<string>();
         var usedTitles = new List<string>();
 
-        var hasRecommendIntent = userText.Contains("추천") || userText.Contains("좋아하는 곡") ||
-                                 userText.Contains("대표곡") || userText.Contains("명곡");
-        var hasMusicTopic = userText.Contains("곡") || userText.Contains("노래") ||
-                            userText.Contains("보컬로이드") || userText.Contains("보카로") ||
-                            userText.Contains("작곡가") || userText.Contains("프로듀서");
+        var hasRecommendIntent = userText.Contains("추천", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("좋아하는 곡", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("좋아하는 노래", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("아끼는 곡", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("대표곡", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("명곡", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("TOP", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("순위", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("랭킹", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("베스트", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("리스트", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("골라", StringComparison.OrdinalIgnoreCase) ||
+                                 userText.Contains("꼽아", StringComparison.OrdinalIgnoreCase);
+        var hasMusicTopic = userText.Contains("곡", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("노래", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("보컬로이드", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("보카로", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("보컬", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("작곡가", StringComparison.OrdinalIgnoreCase) ||
+                            userText.Contains("프로듀서", StringComparison.OrdinalIgnoreCase);
         var isRecommendQuery = hasRecommendIntent && hasMusicTopic;
 
+        var recommendCount = (userText.Contains("TOP 10", StringComparison.OrdinalIgnoreCase) ||
+                              userText.Contains("TOP10", StringComparison.OrdinalIgnoreCase) ||
+                              userText.Contains("10", StringComparison.Ordinal)) && isRecommendQuery
+            ? 8
+            : 4;
         var selectedSongs = isRecommendQuery
-            ? SampleDiverseSongs(4, excludeSongTitles, moodHint, seasonHint, rng)
+            ? SampleDiverseSongs(recommendCount, excludeSongTitles, moodHint, seasonHint, rng)
             : SearchSongs(userText, 4);
 
+        var hasMatchedAlias = false;
         foreach (var s in selectedSongs)
         {
-            lines.Add($"- {s.ToFactLine()}");
+            var matchedAlias = !isRecommendQuery ? s.FindMatchedAlias(userText) : null;
+            if (!string.IsNullOrWhiteSpace(matchedAlias))
+                hasMatchedAlias = true;
+            lines.Add($"- {s.ToFactLine(matchedAlias)}");
             if (!string.IsNullOrWhiteSpace(s.TitleKo)) usedTitles.Add(s.TitleKo);
             else if (!string.IsNullOrWhiteSpace(s.TitleEn)) usedTitles.Add(s.TitleEn);
             else if (!string.IsNullOrWhiteSpace(s.TitleJa)) usedTitles.Add(s.TitleJa);
@@ -660,7 +772,8 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
             lines.Add($"- 작곡가 {p.Name}{aliasPart}: 대표곡 {p.NotableSongs}. {p.Notes}");
         }
 
-        foreach (var c in FindMatchingCharacters(userText, 2))
+        var matchedChars = FindMatchingCharacters(userText, 3);
+        foreach (var c in matchedChars)
         {
             var tag = c.IsOfficialCrypton ? "크립톤 공식" : "파생/타 엔진";
             lines.Add($"- 캐릭터 {c.Name} [{tag}]: {c.Affiliation} / {c.Engine}. {c.Notes}");
@@ -669,7 +782,8 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         foreach (var e in FindMatchingEvents(userText, 2))
             lines.Add($"- 이벤트/미디어 {e.Name} ({e.Category}): {e.Description}");
 
-        foreach (var l in FindMatchingLore(userText, 2))
+        var matchedCharNames = matchedChars.Select(c => c.Name).ToList();
+        foreach (var l in FindMatchingLore(userText, 3, matchedCharNames))
         {
             var kind = l.IsOfficial ? "공식 설정" : "2차 창작";
             var mistake = string.IsNullOrWhiteSpace(l.CommonMistake) ? string.Empty : $" (주의: {l.CommonMistake})";
@@ -677,9 +791,18 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         }
 
         if (lines.Count == 0)
+        {
+            if (hasMusicTopic && (userText.Contains("보카로") || userText.Contains("보컬로이드") || userText.Contains("작곡") || userText.Contains("프로듀서") || userText.Contains("란 곡") || userText.Contains("라는 곡")))
+            {
+                return ("[보컬로이드 지식 확인 주의 — 지식 DB에서 해당 곡/작곡가 정보를 찾지 못했어요. 목록에 없는 곡명이나 작곡가 짝을 절대 추측·지어내지 말고, 잘 모르거나 헷갈린다고 솔직하게 답하세요.]", []);
+            }
             return (string.Empty, []);
+        }
 
-        var ctx = "[보컬로이드 지식 팩트 — 반드시 아래 목록에 있는 곡과 작곡가 짝만 그대로 사용하세요. 목록에 없는 곡명이나 작곡가는 절대 추측·생성하지 말고, 일본어·한자 이름은 자연스러운 한글 발음으로 옮겨 답하세요]\n" + string.Join('\n', lines);
+        var aliasHint = hasMatchedAlias
+            ? " 상대방이 가사/밈 별칭으로 말한 경우 해당 곡을 바로 알아채고 재치 있게 받아치세요."
+            : string.Empty;
+        var ctx = $"[보컬로이드 지식 팩트 — 반드시 아래 목록에 있는 곡과 작곡가 짝만 그대로 사용하세요.{aliasHint} 목록에 없는 곡명이나 작곡가는 절대 추측·생성하지 말고, 일본어·한자 이름은 자연스러운 한글 발음으로 옮겨 답하세요]\n" + string.Join('\n', lines);
         return (ctx, usedTitles);
     }
 
@@ -690,6 +813,39 @@ public sealed class VocaloidKnowledgeRepository : IDisposable
         string? seasonHint = null,
         Random? rng = null) =>
         BuildKnowledgeContextWithTitles(userText, excludeSongTitles, moodHint, seasonHint, rng).Context;
+
+    private static readonly string[] ProfileQuestionKeywords =
+    [
+        "나이", "몇살", "몇 살", "생일", "신장", "몸무게", "성우", "공식 설정", "공식설정", "프로필"
+    ];
+
+    private static bool MatchesCharacterQuery(string query, string charName)
+    {
+        if (MatchesAnyToken(query, charName, string.Empty))
+            return true;
+
+        var q = query.ToLowerInvariant();
+        var body = Regex.Replace(q, @"(?:^|(?<=\s))(?:하츠네\s*미쿠|미쿠|믹국|밐빵)(?:야|아|님)(?=\s|,|$)", " ").Trim();
+        return charName switch
+        {
+            "카사네 테토" => q.Contains("테토", StringComparison.Ordinal),
+            "메구리네 루카" => q.Contains("루카", StringComparison.Ordinal),
+            "아키타 네루" => q.Contains("네루", StringComparison.Ordinal),
+            "요와네 하쿠" => q.Contains("하쿠", StringComparison.Ordinal),
+            "MEIKO" => q.Contains("메이코", StringComparison.Ordinal),
+            "KAITO" => q.Contains("카이토", StringComparison.Ordinal),
+            "GUMI" => q.Contains("구미", StringComparison.Ordinal) &&
+                      !q.Contains("날씨", StringComparison.Ordinal) &&
+                      !q.Contains("기온", StringComparison.Ordinal) &&
+                      !q.Contains("경북", StringComparison.Ordinal) &&
+                      !q.Contains("구미시", StringComparison.Ordinal) &&
+                      !q.Contains("구미역", StringComparison.Ordinal),
+            "하츠네 미쿠" => ProfileQuestionKeywords.Any(k => body.Contains(k, StringComparison.Ordinal)) &&
+                            (body.Contains("미쿠", StringComparison.Ordinal) || body.Contains("믹국", StringComparison.Ordinal) ||
+                             Regex.IsMatch(body, @"(?:^|\s)(?:너|너의|네)(?:\s|나이|생일|$)")),
+            _ => false,
+        };
+    }
 
     private static bool MatchesAnyToken(string query, string primary, string secondary)
     {

@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using Mikguk.Core.Memory;
 using Mikguk.Core.Security;
 using Mikguk.Core.Serialization;
@@ -35,8 +36,10 @@ public sealed partial class UserMemoryManager : IDisposable
     private readonly HashSet<string> _decayedProfiles = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ignoredUsers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _scopeNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<string, string>> _guildMembers = new(StringComparer.Ordinal);
     private readonly string _ignoredUsersPath;
     private readonly string _scopeRegistryPath;
+    private readonly string _memberRegistryPath;
 
     public UserMemoryManager(string baseDir, IEmbedderClient? embedder = null, int maxOpen = 64)
     {
@@ -46,8 +49,10 @@ public sealed partial class UserMemoryManager : IDisposable
         _maxOpen = Math.Max(4, maxOpen);
         _ignoredUsersPath = Path.Combine(_baseDir, "ignored_users.json");
         _scopeRegistryPath = Path.Combine(_baseDir, "scope_registry.json");
+        _memberRegistryPath = Path.Combine(_baseDir, "member_registry.json");
         LoadIgnoredUsers();
         LoadScopeRegistry();
+        LoadMemberRegistry();
     }
 
     public string BaseDir => _baseDir;
@@ -296,6 +301,220 @@ public sealed partial class UserMemoryManager : IDisposable
 
         return "[요청된 타 공간 참고 기억 — 사용자가 직접 언급한 공간에서만 꺼내온 기억이에요]\n" +
                string.Join('\n', lines.Take(maxLines));
+    }
+
+    private static readonly string[] MemberPrivacyBlockKeywords =
+    [
+        "신상", "주소", "전화번호", "폰번호", "연락처", "계좌", "주민번호", "이메일", "비밀번호", "암호", "실명",
+    ];
+
+    private static readonly HashSet<string> MemberNoiseNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "마스터", "미쿠", "하츠네 미쿠", "믹국", "밐빵", "믹쿠", "멤버", "유저", "봇",
+    };
+
+    private static readonly HashSet<string> PublicMemberFactCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "profile", "user_preference", "master_preference",
+    };
+
+    public void RegisterGuildMemberName(string? guildId, string? userId, string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(guildId) || string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(displayName))
+            return;
+
+        var scope = SafeScopeKey(guildId);
+        var ukey = SafeUserKey(userId);
+        var clean = SecurityGuard.SanitizeText(displayName, 40).Trim().TrimEnd('님').Trim();
+        if (clean.Length < 2 || MemberNoiseNames.Contains(clean))
+            return;
+
+        lock (_metaLock)
+        {
+            if (!_guildMembers.TryGetValue(scope, out var map))
+            {
+                map = new Dictionary<string, string>(StringComparer.Ordinal);
+                _guildMembers[scope] = map;
+            }
+            if (map.TryGetValue(ukey, out var existing) && string.Equals(existing, clean, StringComparison.Ordinal))
+                return;
+            map[ukey] = clean;
+            try
+            {
+                var root = _guildMembers.ToDictionary(
+                    kv => kv.Key,
+                    kv => (object?)kv.Value.ToDictionary(m => m.Key, m => (object?)m.Value));
+                File.WriteAllText(_memberRegistryPath,
+                    JsonSerializer.Serialize(root, MikgukJsonContext.Default.DictionaryStringObject));
+            }
+            catch { /* ignore */ }
+        }
+    }
+
+    private void LoadMemberRegistry()
+    {
+        if (!File.Exists(_memberRegistryPath))
+            return;
+        try
+        {
+            var json = File.ReadAllText(_memberRegistryPath);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return;
+            foreach (var scopeProp in doc.RootElement.EnumerateObject())
+            {
+                if (scopeProp.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+                var map = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var memberProp in scopeProp.Value.EnumerateObject())
+                {
+                    if (memberProp.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var val = memberProp.Value.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(val))
+                            map[memberProp.Name] = val;
+                    }
+                }
+                if (map.Count > 0)
+                    _guildMembers[scopeProp.Name] = map;
+            }
+        }
+        catch { /* ignore */ }
+    }
+
+    /// <summary>
+    /// 같은 서버 내에서 대화 상대가 다른 멤버 이름을 직접 물어본 경우, 해당 멤버의 안전한 공개 프로필/취향 사실을 읽기 전용으로 조회한다.
+    /// </summary>
+    public string FetchSameGuildMemberMemories(
+        string callerUserId,
+        string? guildId,
+        string userText,
+        int maxMembers = 2,
+        int maxFactsPerMember = 4,
+        DateTime? now = null)
+    {
+        if (string.IsNullOrWhiteSpace(guildId) || string.IsNullOrWhiteSpace(userText))
+            return string.Empty;
+        if (MemberPrivacyBlockKeywords.Any(k => userText.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            return string.Empty;
+
+        var scope = SafeScopeKey(guildId);
+        var callerKey = SafeUserKey(callerUserId);
+        var usersDir = Path.Combine(_baseDir, scope, "users");
+        if (!Directory.Exists(usersDir))
+            return string.Empty;
+
+        Dictionary<string, string> registered;
+        lock (_metaLock)
+        {
+            registered = _guildMembers.TryGetValue(scope, out var m)
+                ? new Dictionary<string, string>(m, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        var current = now ?? DateTime.Now;
+        var matchedBlocks = new List<string>();
+        var matchedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dbPath in Directory.GetFiles(usersDir, "*.db").OrderBy(p => p, StringComparer.Ordinal))
+        {
+            if (matchedBlocks.Count >= maxMembers)
+                break;
+
+            var memberKey = Path.GetFileNameWithoutExtension(dbPath);
+            if (string.Equals(memberKey, callerKey, StringComparison.Ordinal))
+                continue;
+
+            registered.TryGetValue(memberKey, out var knownName);
+            var matchedByRegistry = !string.IsNullOrWhiteSpace(knownName) &&
+                                    knownName.Length >= 2 &&
+                                    !MemberNoiseNames.Contains(knownName) &&
+                                    userText.Contains(knownName, StringComparison.OrdinalIgnoreCase);
+
+            List<SemanticFact> facts;
+            try
+            {
+                var builder = new SqliteConnectionStringBuilder
+                {
+                    DataSource = dbPath,
+                    Mode = SqliteOpenMode.ReadOnly,
+                };
+                using var conn = new SqliteConnection(builder.ToString());
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT key, category, value, confidence, updated_at FROM semantic_facts ORDER BY updated_at DESC LIMIT 30";
+                facts = [];
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    facts.Add(new SemanticFact(
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetString(2),
+                        reader.GetDouble(3),
+                        reader.GetString(4)));
+                }
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (facts.Count == 0)
+                continue;
+
+            string? resolvedName = matchedByRegistry ? knownName : null;
+            if (resolvedName is null)
+            {
+                // 레지스트리에 아직 없는 기존 DB도 "{이름}님은 ..." 사실에서 이름을 역추적한다.
+                foreach (var f in facts)
+                {
+                    var match = Regex.Match(f.Value.TrimStart(), @"^([가-힣A-Za-z0-9_ ]{2,20}?)님(?:은|는|이|가|의|도|\s)");
+                    if (!match.Success)
+                        continue;
+                    var candidate = match.Groups[1].Value.Trim();
+                    if (candidate.Length >= 2 &&
+                        !MemberNoiseNames.Contains(candidate) &&
+                        userText.Contains(candidate, StringComparison.OrdinalIgnoreCase))
+                    {
+                        resolvedName = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedName) || !matchedNames.Add(resolvedName))
+                continue;
+
+            var factLines = new List<string>();
+            var seenVals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in facts)
+            {
+                if (!PublicMemberFactCategories.Contains(f.Category))
+                    continue;
+                if (MemoryRepository.IsStaleTemporaryFact(f, current))
+                    continue;
+                if (MemberPrivacyBlockKeywords.Any(k => f.Value.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                var val = SecurityGuard.SanitizeMemoryLine(f.Value, 220);
+                if (string.IsNullOrWhiteSpace(val) || !seenVals.Add(val))
+                    continue;
+                factLines.Add(val);
+                if (factLines.Count >= maxFactsPerMember)
+                    break;
+            }
+
+            if (factLines.Count > 0)
+            {
+                matchedBlocks.Add($"- {resolvedName}님: {string.Join(" / ", factLines)}");
+            }
+        }
+
+        if (matchedBlocks.Count == 0)
+            return string.Empty;
+
+        return "[같은 서버 멤버 참고 기억 — 질문에 나온 사람은 지금 같은 서버에 있는 멤버입니다. 다른 뜻(단어·역사 인물 등)으로 돌리거나 모른다고 하지 말고, 아래 공개 프로필·취향만으로 바로 아는 멤버처럼 친근하게 답하세요. 신상·민감정보나 다른 서버 정보는 절대 추측하지 마세요]\n" +
+               string.Join('\n', matchedBlocks);
     }
 
     public bool ResetUserMemory(string userId, string? guildId = null, bool includeGlobal = false)

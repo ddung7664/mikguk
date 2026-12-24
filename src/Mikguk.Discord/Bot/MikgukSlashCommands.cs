@@ -13,14 +13,11 @@ using NetCord.Services.ApplicationCommands;
 
 namespace Mikguk.Discord.Bot;
 
-public sealed record BotRuntimeOptions(
-    string MasterDiscordId,
-    string MainModelId = "your-chat-model",
-    string LightModelId = "your-light-model");
+public sealed record BotRuntimeOptions(string MasterDiscordId);
 
 /// <summary>
-/// `rocky` 실운영본 기준 마스터 전용 슬래시 명령어 9종 (전부 Ephemeral + 장기 작업 Defer 처리):
-/// /미쿠상태, /미쿠기억조회, /미쿠기억초기화, /미쿠피드백, /미쿠차단, /미쿠전원, /미쿠모델, /미쿠호출모드, /미쿠도움말
+/// `rocky` 실운영본 기준 슬래시 명령어 9종 (전부 Ephemeral + 장기 작업 Defer 처리):
+/// /미쿠상태·/미쿠기억조회는 일반 멤버도 본인 한정 조회 가능, 나머지는 마스터 전용
 /// </summary>
 public sealed class MikgukSlashCommands(
     DiscordMikgukEngine engine,
@@ -63,43 +60,55 @@ public sealed class MikgukSlashCommands(
     private static string DisplayNameOf(User user) =>
         (user as GuildUser)?.Nickname ?? user.GlobalName ?? user.Username;
 
-    [SlashCommand("미쿠상태", "미쿠의 채널 상태와 멤버별 감정·신뢰도·기억 통계를 조회합니다. (마스터 전용)")]
-    public async Task Status([SlashCommandParameter(Description = "조회할 멤버 (생략 시 본인)")] User? member = null)
+    [SlashCommand("미쿠상태", "미쿠의 채널 상태와 감정·신뢰도·기억 통계를 조회합니다. (본인 조회 가능 / 타인은 마스터 전용)")]
+    public async Task Status([SlashCommandParameter(Description = "조회할 멤버 (생략 시 본인, 타인은 마스터 전용)")] User? member = null)
     {
-        if (!IsMaster()) { await DenyNotMasterAsync(); return; }
+        var isMaster = IsMaster();
+        var target = member ?? Context.User;
+        if (!isMaster && target.Id != Context.User.Id)
+        {
+            await ReplyEphemeralAsync("다른 멤버의 상태는 마스터만 조회할 수 있어요. 본인 정보는 `member`를 비우고 조회해 주세요.");
+            return;
+        }
         await DeferEphemeralAsync();
 
-        var target = member ?? Context.User;
         var targetId = target.Id.ToString();
         var guildId = CurrentGuildId;
         var (mode, rem) = router.GetMode(Context.Channel.Id.ToString(), guildId);
         var (profile, stats) = await engine.GetUserStatusSummaryAsync(targetId, guildId);
 
+        var adminLine = isMaster ? $"- 차단 유저: `{memory.ListIgnoredUsers().Count}명`\n" : string.Empty;
         await ModifyEphemeralAsync(
             $"**[{CurrentScopeName}] 미쿠 상태**\n" +
             $"- 전원: {(engine.PoweredOn ? "ON" : "OFF")} | 모델: `{engine.ModelId}`\n" +
             $"- 채널 모드: `{mode}` (전역 호출전용: `{(router.StrictCallOnly ? "ON" : "OFF")}`, 남은 활성: `{rem:0.0}초`, 활성 채널: `{router.GetActiveChannelCount()}`)\n" +
-            $"- 차단 유저: `{memory.ListIgnoredUsers().Count}명`\n" +
+            adminLine +
             $"**[대상 {DisplayNameOf(target)} (`{targetId}`) 관계·기억]**\n" +
-            $"- 신뢰도: `{profile.TrustScore:0.0}` | 기분: `{profile.MoodState}` / `{profile.EmotionLabel}` (PAD `{profile.PadValence:0.00}, {profile.PadArousal:0.00}, {profile.PadDominance:0.00}`)\n" +
+            $"- 신뢰도: `{profile.TrustScore:0.0}` | 기분: `{profile.MoodState}` / `{profile.EmotionLabel}` (PAD `{profile.PadValence:0.00}, {profile.PadArousal:0.00}, {profile.PadDominance:0.00}` | EWL `{profile.Energy:0.00}, {profile.Warmth:0.00}, {profile.Playfulness:0.00}` | 단기 `{profile.ShortEmotionLabel}` `{profile.ShortEmotionV:+0.00;-0.00;0.00}`)\n" +
             $"- 에피소드: `{stats.EpisodicMemories}건` | 사실/메모: `{stats.SemanticFacts}건` | 로그: `{stats.RawLogs}건`");
     }
 
-    [SlashCommand("미쿠기억조회", "특정 멤버(또는 본인)의 최근 에피소드·사실 기억 내역을 조회합니다. (마스터 전용)")]
+    [SlashCommand("미쿠기억조회", "최근 에피소드·사실 기억 내역을 조회합니다. (본인 조회 가능 / 타인은 마스터 전용)")]
     public async Task Memories(
-        [SlashCommandParameter(Description = "조회할 멤버 (생략 시 본인)")] User? member = null,
+        [SlashCommandParameter(Description = "조회할 멤버 (생략 시 본인, 타인은 마스터 전용)")] User? member = null,
         [SlashCommandParameter(Description = "표시 개수 (1~15, 기본 5)")] int limit = 5,
-        [SlashCommandParameter(Description = "서버 공용 기억 포함 여부")] bool includeShared = true)
+        [SlashCommandParameter(Description = "서버 공용 기억 포함 여부 (마스터 전용)")] bool includeShared = true)
     {
-        if (!IsMaster()) { await DenyNotMasterAsync(); return; }
+        var isMaster = IsMaster();
+        var target = member ?? Context.User;
+        if (!isMaster && target.Id != Context.User.Id)
+        {
+            await ReplyEphemeralAsync("다른 멤버의 기억은 마스터만 조회할 수 있어요. 본인 기억은 `member`를 비우고 조회해 주세요.");
+            return;
+        }
         await DeferEphemeralAsync();
 
-        var target = member ?? Context.User;
+        var effectiveIncludeShared = isMaster && includeShared;
         var targetId = target.Id.ToString();
         var guildId = CurrentGuildId;
         var scope = CurrentScopeName;
         var (episodes, facts, shared) = await engine.GetUserMemoriesDetailAsync(
-            targetId, guildId, limit, includeShared);
+            targetId, guildId, limit, effectiveIncludeShared);
 
         var lines = new List<string> { $"**[{scope}] {DisplayNameOf(target)} (`{targetId}`) 기억 조회**" };
         lines.Add($"\n**📖 최근 에피소드 ({episodes.Count}건)**");
@@ -112,7 +121,7 @@ public sealed class MikgukSlashCommands(
             ? facts.Select(f => $"- `{f.Category}/{f.Key}`: {f.Value}")
             : ["- 없음"]);
 
-        if (includeShared && guildId is not null)
+        if (effectiveIncludeShared && guildId is not null)
         {
             lines.Add($"\n**🌐 서버 공용 기억 ({shared.Count}건)**");
             lines.AddRange(shared.Count > 0
@@ -337,18 +346,18 @@ public sealed class MikgukSlashCommands(
                 var stateTxt = engine.PoweredOn ? "활성" : "휴식 중(언로드)";
                 await ModifyEphemeralAsync(
                     $"**현재 모델**: `{engine.ModelId}` ({stateTxt})\n" +
-                    $"**전환 프리셋**: `main`/`pulse` → `{options.MainModelId}` | `light`/`e4b` → `{options.LightModelId}` | `toggle`\n" +
+                    "**전환 프리셋**: `pulse` → `mikguk-pulse-v3-cream` | `e4b` → `mikguk-e4b-v1-ivory` | `toggle`\n" +
                     "**라우터 상태**\n" + statusBody);
                 return;
             }
 
+            const string PulseId = "mikguk-pulse-v3-cream";
+            const string E4bId = "mikguk-e4b-v1-ivory";
             var target = raw.ToLowerInvariant() switch
             {
-                "main" or "pulse" => options.MainModelId,
-                "light" or "e4b" => options.LightModelId,
-                "toggle" => string.Equals(engine.ModelId, options.MainModelId, StringComparison.OrdinalIgnoreCase)
-                    ? options.LightModelId
-                    : options.MainModelId,
+                "pulse" => PulseId,
+                "e4b" => E4bId,
+                "toggle" => string.Equals(engine.ModelId, PulseId, StringComparison.OrdinalIgnoreCase) ? E4bId : PulseId,
                 _ => raw,
             };
 
@@ -413,8 +422,8 @@ public sealed class MikgukSlashCommands(
         if (!IsMaster()) return DenyNotMasterAsync();
         return ReplyEphemeralAsync(
             "**미쿠 마스터 명령어 (9종)**\n" +
-            "- `/미쿠상태` : 채널 상태 + 멤버 감정·신뢰도·기억 통계\n" +
-            "- `/미쿠기억조회` : 최근 에피소드·사실/메모·서버 공용 기억 조회\n" +
+            "- `/미쿠상태` : 채널 상태 + 멤버 감정·신뢰도·기억 통계 (본인 한정 일반 멤버 가능)\n" +
+            "- `/미쿠기억조회` : 최근 에피소드·사실/메모 조회 (본인 한정 일반 멤버 가능, 공용 기억은 마스터 전용)\n" +
             "- `/미쿠기억초기화` : 유저 기억 DB 초기화\n" +
             "- `/미쿠피드백` : RLHF `good`/`bad` 기록\n" +
             "- `/미쿠차단` : 유저 차단/해제/목록\n" +

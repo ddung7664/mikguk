@@ -26,12 +26,13 @@ public sealed class WeatherNewsTool(IWebSearchProvider? searchProvider = null, H
             var curr = (data?["current_condition"] as JsonArray)?[0] as JsonObject;
             var area = (data?["nearest_area"] as JsonArray)?[0] as JsonObject;
             var areaName = ((area?["areaName"] as JsonArray)?[0] as JsonObject)?["value"]?.GetValue<string>() ?? loc;
+            var displayLocation = loc.Any(ch => ch is >= '가' and <= '힣') ? loc : areaName;
             var descArr = curr?["lang_ko"] as JsonArray ?? curr?["weatherDesc"] as JsonArray;
-            var desc = (descArr?[0] as JsonObject)?["value"]?.GetValue<string>() ?? string.Empty;
+            var desc = TranslateConditionToKo((descArr?[0] as JsonObject)?["value"]?.GetValue<string>() ?? string.Empty);
 
             return new JsonObject
             {
-                ["location"] = areaName,
+                ["location"] = displayLocation,
                 ["condition"] = desc,
                 ["temp_c"] = curr?["temp_C"]?.GetValue<string>(),
                 ["feels_like_c"] = curr?["FeelsLikeC"]?.GetValue<string>(),
@@ -63,6 +64,36 @@ public sealed class WeatherNewsTool(IWebSearchProvider? searchProvider = null, H
             return await new WebSearchTool(searchProvider).ExecuteAsync(new JsonObject { ["query"] = q }, context, ct).ConfigureAwait(false);
 
         return new JsonObject { ["query"] = q, ["results"] = new JsonArray(), ["error"] = "뉴스 검색 프로바이더가 설정되지 않았습니다." };
+    }
+
+    public static string TranslateConditionToKo(string raw)
+    {
+        var text = (raw ?? string.Empty).Trim();
+        if (text.Length == 0)
+            return "정보 없음";
+        if (text.Any(ch => ch is >= '가' and <= '힣'))
+            return text;
+
+        var lower = text.ToLowerInvariant();
+        if (lower.Contains("thunder")) return "천둥번개";
+        if (lower.Contains("heavy snow")) return "폭설/강한 눈";
+        if (lower.Contains("moderate snow")) return "눈";
+        if (lower.Contains("light snow") || lower.Contains("snow shower")) return "약한 눈";
+        if (lower.Contains("snow")) return "눈";
+        if (lower.Contains("light sleet")) return "약한 진눈깨비";
+        if (lower.Contains("sleet")) return "진눈깨비";
+        if (lower.Contains("freezing")) return "어는 비/진눈깨비";
+        if (lower.Contains("heavy rain")) return "강한 비";
+        if (lower.Contains("moderate rain")) return "비";
+        if (lower.Contains("light rain") || lower.Contains("drizzle")) return "약한 비/이슬비";
+        if (lower.Contains("patchy rain") || lower.Contains("rain shower")) return "곳곳에 비";
+        if (lower.Contains("rain")) return "비";
+        if (lower.Contains("overcast")) return "흐림";
+        if (lower.Contains("partly cloudy")) return "구름 조금";
+        if (lower.Contains("cloudy")) return "구름 많음";
+        if (lower.Contains("mist") || lower.Contains("fog")) return "안개";
+        if (lower.Contains("sunny") || lower.Contains("clear")) return "맑음";
+        return text;
     }
 
     public void Dispose()

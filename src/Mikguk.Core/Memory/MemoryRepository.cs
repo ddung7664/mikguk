@@ -672,7 +672,7 @@ public sealed partial class MemoryRepository : IDisposable
             var vIdx = 1;
             foreach (var (mid, sim) in sims.OrderByDescending(x => x.Sim).Take(25))
             {
-                if (sim > 0.15f)
+                if (sim >= 0.42f)
                     vectorRanks[mid] = vIdx;
                 vIdx++;
             }
@@ -1676,6 +1676,84 @@ public sealed partial class MemoryRepository : IDisposable
         return ApplyAffectDelta(t, v, a, d, reason.Trim(), sessionId);
     }
 
+    /// <summary>
+    /// Post-Turn 게이트웨이 이산 감정 태그(user_tone, intensity, miku_reaction)를 6축(PAD + EWL)·단기 감정·신뢰도 델타로 확정 매핑한다.
+    /// </summary>
+    public AffectResult ApplyPostTurnEnumAppraisal(
+        string? userTone,
+        string? intensity,
+        string? mikuReaction,
+        bool suppressTrustGain = false,
+        string? sessionId = null)
+    {
+        var tone = (userTone ?? "casual").Trim().ToLowerInvariant();
+        var level = (intensity ?? "low").Trim().ToLowerInvariant();
+        var react = (mikuReaction ?? "calm").Trim().ToLowerInvariant();
+
+        var scale = level switch
+        {
+            "high" => 1.35,
+            "mid" => 1.0,
+            _ => 0.6,
+        };
+
+        var (t, v, a, d, e, w, l, reason) = tone switch
+        {
+            "compliment" or "gratitude" => (1.2, 0.10, 0.03, 0.02, 0.04, 0.08, 0.02, "따뜻한 칭찬과 감사 표현 덕분에 기분이 밝아졌어요."),
+            "teasing" => (0.0, -0.04, 0.08, 0.02, 0.03, -0.02, 0.10, "장난스러운 놀림에 지지 않고 티키타카하고 있어요."),
+            "flattery_spam" or "romance_bait" => (0.0, -0.02, 0.04, 0.04, 0.0, -0.03, 0.08, "과한 주접이나 연애 장난에는 친구 선에서 유쾌하게 거리를 두고 있어요."),
+            "rude" => (-2.5, -0.18, 0.08, -0.05, -0.05, -0.10, -0.06, "거친 말투 때문에 마음이 살짝 상했어요."),
+            "sad" or "worried" => (0.4, -0.05, -0.08, -0.04, -0.03, 0.10, -0.06, "상대가 힘들어 보여서 따뜻하게 신경 쓰고 있어요."),
+            _ => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, string.Empty),
+        };
+
+        switch (react)
+        {
+            case "warm":
+                w += 0.04;
+                break;
+            case "playful":
+                l += 0.05;
+                break;
+            case "happy":
+                v += 0.04;
+                e += 0.03;
+                break;
+            case "annoyed":
+                v -= 0.05;
+                break;
+            case "worried":
+                w += 0.04;
+                a -= 0.03;
+                break;
+        }
+
+        t = Math.Round(t * scale, 2);
+        v = Math.Round(v * scale, 3);
+        a = Math.Round(a * scale, 3);
+        d = Math.Round(d * scale, 3);
+        e = Math.Round(e * scale, 3);
+        w = Math.Round(w * scale, 3);
+        l = Math.Round(l * scale, 3);
+
+        if (suppressTrustGain || tone is "flattery_spam" or "romance_bait")
+        {
+            if (t > 0.0)
+                t = 0.0;
+        }
+
+        if (t == 0.0 && v == 0.0 && a == 0.0 && d == 0.0 && e == 0.0 && w == 0.0 && l == 0.0)
+        {
+            var s = GetSessionState();
+            return new AffectResult(s.MoodState, s.EmotionLabel, Math.Round(s.TrustScore, 1),
+                Math.Round(s.PadValence, 3), Math.Round(s.PadArousal, 3), Math.Round(s.PadDominance, 3), s.MoodReason,
+                Math.Round(s.Energy, 3), Math.Round(s.Warmth, 3), Math.Round(s.Playfulness, 3),
+                Math.Round(s.ShortEmotionV, 3), Math.Round(s.ShortEmotionA, 3), s.ShortEmotionLabel);
+        }
+
+        return ApplyAffectDelta(t, v, a, d, reason, sessionId, energyDelta: e, warmthDelta: w, playfulnessDelta: l);
+    }
+
     // --- 캐붕 방지 해요체 컨텍스트 빌더 ---
     public string BuildMemoryContext(
         string userText,
@@ -1683,7 +1761,8 @@ public sealed partial class MemoryRepository : IDisposable
         DateTime? now = null,
         int topK = 4,
         string? lastSeenOverride = null,
-        float[]? queryEmbedding = null)
+        float[]? queryEmbedding = null,
+        bool includeEpisodes = true)
     {
         var current = now ?? DateTime.Now;
         var todayKo = KoreanLocalizer.GetWeekdayKo(current.DayOfWeek);
@@ -1800,14 +1879,17 @@ public sealed partial class MemoryRepository : IDisposable
             }
         }
 
-        foreach (var ep in SearchMemories(userText, topK, queryEmbedding))
+        if (includeEpisodes)
         {
-            var dateStr = ep.CreatedAt.Length >= 10 ? ep.CreatedAt[..10] : ep.CreatedAt;
-            var epSum = SecurityGuard.SanitizeMemoryLine(ep.Summary, 400);
-            if (!string.IsNullOrEmpty(epSum))
+            foreach (var ep in SearchMemories(userText, topK, queryEmbedding))
             {
-                var label = FormatRelativeEpisodeLabel(ep.CreatedAt, dateStr, current);
-                lines.Add($"- ({label}) {epSum}");
+                var dateStr = ep.CreatedAt.Length >= 10 ? ep.CreatedAt[..10] : ep.CreatedAt;
+                var epSum = SecurityGuard.SanitizeMemoryLine(ep.Summary, 400);
+                if (!string.IsNullOrEmpty(epSum))
+                {
+                    var label = FormatRelativeEpisodeLabel(ep.CreatedAt, dateStr, current);
+                    lines.Add($"- ({label}) {epSum}");
+                }
             }
         }
 
@@ -1829,6 +1911,11 @@ public sealed partial class MemoryRepository : IDisposable
         "여행 중", "출장 중", "외출 중", "이동 중", "식사 중",
         "수업 중", "휴가 중", "시험 기간", "감기", "아파요", "피곤해요",
     ];
+
+    public static bool IsTemporaryFactText(string? text) =>
+        !string.IsNullOrEmpty(text) &&
+        (RelativeTempKeywords.Any(k => text.Contains(k, StringComparison.Ordinal)) ||
+         TransientStateKeywords.Any(k => text.Contains(k, StringComparison.Ordinal)));
 
     public static bool IsStaleTemporaryFact(SemanticFact fact, DateTime now)
     {

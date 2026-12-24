@@ -45,6 +45,13 @@ var rateLimitPerMin = ParseInt(EnvLoader.Get(env, "DISCORD_RATE_LIMIT_PER_MIN", 
 var channelCooldownSec = ParseDouble(EnvLoader.Get(env, "DISCORD_CHANNEL_COOLDOWN_SEC", "1.0"), 1.0);
 var debounceSec = ParseDouble(EnvLoader.Get(env, "MIKGUK_DEBOUNCE_SEC", "1.5"), 1.5);
 var debounceMs = Math.Max(0, (int)Math.Round(debounceSec * 1000.0));
+var gatewayEnabled = ParseBool(EnvLoader.Get(env, "GATEWAY_ENABLED", "false"));
+var gatewayBaseUrl = EnvLoader.Get(env, "GATEWAY_BASE_URL", "http://127.0.0.1:8089/v1");
+var gatewayApiKey = EnvLoader.Get(env, "GATEWAY_API_KEY", "local");
+var gatewayModel = EnvLoader.Get(env, "GATEWAY_MODEL", "gemma-4-e2b-it");
+var gatewayTimeoutMs = ParseInt(EnvLoader.Get(env, "GATEWAY_TIMEOUT_MS", "8000"), 8000);
+var postTurnEnabled = ParseBool(EnvLoader.Get(env, "POST_TURN_ENABLED", gatewayEnabled ? "true" : "false"));
+var postTurnTimeoutMs = ParseInt(EnvLoader.Get(env, "POST_TURN_TIMEOUT_MS", "12000"), 12000);
 var allowedChannels = DiscordMessageHelpers.ParseAllowedChannels(
     EnvLoader.Get(env, "DISCORD_ALLOWED_CHANNELS", EnvLoader.Get(env, "ALLOWED_CHANNELS", "")));
 
@@ -70,7 +77,7 @@ if (persistModel)
         modelId = persistedModel;
 }
 
-Console.WriteLine($"[Mikguk.Discord] root={root} memory={memoryDir} llm={baseUrl} embed={embedBaseUrl} model={modelId} vocaloidKb={File.Exists(vocaloidDbPath)}");
+Console.WriteLine($"[Mikguk.Discord] root={root} memory={memoryDir} llm={baseUrl} embed={embedBaseUrl} model={modelId} vocaloidKb={File.Exists(vocaloidDbPath)} gateway={gatewayEnabled}({gatewayModel}) postTurn={postTurnEnabled}");
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -86,6 +93,19 @@ builder.Services.AddSingleton(_ => new ChannelSessionManager(
 builder.Services.AddSingleton(_ => new UserRateLimiter(rateLimitPerMin, channelCooldownSec));
 builder.Services.AddSingleton(_ => new ChannelContextBuffer(maxLen: 16));
 builder.Services.AddSingleton(_ => File.Exists(vocaloidDbPath) ? new VocaloidKnowledgeRepository(vocaloidDbPath, readOnly: true) : null!);
+var gatewayLock = new SemaphoreSlim(1, 1);
+var gatewayHttp = (gatewayEnabled || postTurnEnabled)
+    ? new LlmClient(gatewayBaseUrl, gatewayApiKey, timeout: TimeSpan.FromMilliseconds(Math.Max(15000, Math.Max(gatewayTimeoutMs, postTurnTimeoutMs) + 2000)))
+    : null;
+builder.Services.AddSingleton(_ => gatewayEnabled && gatewayHttp is not null
+    ? new PreTurnGatewayClient(gatewayHttp, gatewayModel, gatewayTimeoutMs, gatewayLock)
+    : null!);
+builder.Services.AddSingleton(_ => postTurnEnabled && gatewayHttp is not null
+    ? new PostTurnGatewayClient(gatewayHttp, gatewayModel, postTurnTimeoutMs, gatewayLock)
+    : null!);
+builder.Services.AddSingleton(_ => postTurnEnabled
+    ? new PostTurnJobQueue(Path.Combine(memoryDir, "post_turn_queue.db"))
+    : null!);
 builder.Services.AddSingleton(_ => new BotRuntimeOptions(masterId));
 builder.Services.AddSingleton(_ => new SemaphoreSlim(1, 1));
 builder.Services.AddSingleton(sp =>
@@ -103,7 +123,11 @@ builder.Services.AddSingleton(sp => new BackgroundJobsWorker(
     sp.GetRequiredService<UserMemoryManager>(),
     () => sp.GetRequiredService<DiscordMikgukEngine>().ModelId,
     sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<BackgroundJobsWorker>>(),
-    sp.GetRequiredService<SemaphoreSlim>()));
+    sp.GetRequiredService<SemaphoreSlim>(),
+    () => sp.GetRequiredService<DiscordMikgukEngine>().ActiveLiveTurns,
+    sp.GetService<PostTurnGatewayClient>(),
+    sp.GetService<PostTurnJobQueue>(),
+    rlhfDir));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BackgroundJobsWorker>());
 builder.Services.AddSingleton(sp =>
 {
@@ -123,7 +147,9 @@ builder.Services.AddSingleton(sp =>
         embedder: sp.GetRequiredService<IEmbedderClient>(),
         llmLock: sp.GetRequiredService<SemaphoreSlim>(),
         toolsPolicy: toolsPolicy,
-        toolRegistry: sp.GetRequiredService<ToolRegistry>());
+        toolRegistry: sp.GetRequiredService<ToolRegistry>(),
+        gateway: sp.GetService<PreTurnGatewayClient>(),
+        enqueuePostTurn: p => worker.EnqueuePostTurn(p));
 });
 builder.Services.AddSingleton(sp => new MikgukDiscordService(
     sp.GetRequiredService<DiscordMikgukEngine>(),

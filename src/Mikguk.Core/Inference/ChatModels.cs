@@ -168,6 +168,12 @@ public sealed record ChatCompletionRequest
 
     [JsonPropertyName("stream")]
     public bool? Stream { get; init; }
+
+    [JsonPropertyName("cache_prompt")]
+    public bool? CachePrompt { get; init; }
+
+    [JsonPropertyName("chat_template_kwargs")]
+    public Dictionary<string, object?>? ChatTemplateKwargs { get; init; }
 }
 
 public sealed record ChatCompletionResponse

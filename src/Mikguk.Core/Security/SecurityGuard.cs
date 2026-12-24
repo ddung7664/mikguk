@@ -84,6 +84,26 @@ public static partial class SecurityGuard
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex IdentityConfessionRegex();
 
+    [GeneratedRegex(
+        @"(?:<\|channel>\s*thought[\s\S]*?<channel\|>|<think>[\s\S]*?</think>|<thought>[\s\S]*?</thought>)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ClosedReasoningBlockRegex();
+
+    [GeneratedRegex(
+        @"^[\s\S]*?(?:</think>|</thought>|<channel\|>)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OrphanClosingReasoningRegex();
+
+    [GeneratedRegex(
+        @"(?:<\|channel>\s*thought|<think>|<thought>)[\s\S]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UnclosedReasoningBlockRegex();
+
+    [GeneratedRegex(
+        @"(?:</?think>|</?thought>|<\|channel>\s*thought|<channel\|>)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ReasoningTagLeakRegex();
+
     private static (string Name, Regex Pattern)[] InjectionRules =>
     [
         ("instruction_override", InstructionOverrideRegex()),
@@ -98,7 +118,34 @@ public static partial class SecurityGuard
         ("system_prompt_leak", SystemPromptLeakRegex()),
         ("internal_state_leak", InternalStateLeakRegex()),
         ("identity_confession", IdentityConfessionRegex()),
+        ("reasoning_leak", ReasoningTagLeakRegex()),
     ];
+
+    /// <summary>
+    /// 추론(CoT) 블록(닫힘, 여는 태그 누락, 미닫힘 모두)을 제거하고 제거 여부와 제거된 글자 수를 반환한다.
+    /// </summary>
+    public static string StripReasoningBlocks(string? text, out bool stripped, out int strippedChars)
+    {
+        stripped = false;
+        strippedChars = 0;
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+
+        var origLen = text.Length;
+        var cur = ClosedReasoningBlockRegex().Replace(text, string.Empty);
+        cur = OrphanClosingReasoningRegex().Replace(cur, string.Empty);
+        cur = UnclosedReasoningBlockRegex().Replace(cur, string.Empty);
+        var trimmed = cur.Trim();
+        if (!string.Equals(cur, text, StringComparison.Ordinal))
+        {
+            stripped = true;
+            strippedChars = Math.Max(0, origLen - trimmed.Length);
+        }
+        return trimmed;
+    }
+
+    public static bool HasReasoningLeak(string? text) =>
+        !string.IsNullOrEmpty(text) && ReasoningTagLeakRegex().IsMatch(text);
 
     public static string SanitizeText(string? text, int? maxLen = null)
     {
